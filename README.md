@@ -190,7 +190,7 @@ git tag v0.2.0 && git push origin v0.2.0
 
 ## Licence note
 
-The bundled FFmpeg and libmpv are GPL/LGPL, so a distributed build of Sine has to be GPL-compatible.
+Sine's own source is MIT (see LICENSE). The bundled FFmpeg and libmpv are GPL/LGPL, so a distributed build of Sine has to be GPL-compatible.
 
 ## Phases
 
