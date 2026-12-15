@@ -5,9 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,12 +40,15 @@ class MainActivity : ComponentActivity() {
     private var pendingRoute by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android 15+ (target 35/36) always draws edge to edge; keep content clear of any system bars
+        // (phones and tablets; most TVs have none) while the background still fills the screen.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         openMusic = intent?.getBooleanExtra(EXTRA_OPEN_MUSIC, false) == true
         handleExternal(intent)
         setContent {
             SineTheme {
-                Box(Modifier.fillMaxSize().background(SineColors.background)) {
+                Box(Modifier.fillMaxSize().background(SineColors.background).safeDrawingPadding()) {
                     val nav = rememberNavController()
                     val scope = rememberCoroutineScope()
                     val play: (String, String?, String?) -> Unit = { uri, title, folder ->

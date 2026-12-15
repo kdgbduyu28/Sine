@@ -27,7 +27,7 @@ android {
     defaultConfig {
         applicationId = "com.sine.player"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = versionCodeFor(sineVersion)
         versionName = sineVersion
         buildConfigField("String", "UPDATE_REPO", "\"kdgbduyu28/Sine\"")
