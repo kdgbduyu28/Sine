@@ -8,6 +8,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -91,7 +92,7 @@ class OpenSubtitles(private val apiKey: String, private val username: String = "
         val body = JSONObject().put("file_id", result.fileId).toString().toRequestBody(JSON)
         val json = Net.json(request("$API/download").post(body).build())
         val link = json.optString("link").ifBlank { throw IllegalStateException(json.optString("message").ifBlank { "No download link" }) }
-        val bytes = Net.execute(Request.Builder().url(link).header("User-Agent", USER_AGENT).build()).use { it.body!!.bytes() }
+        val bytes = Net.execute(Request.Builder().url(link).header("User-Agent", USER_AGENT).build()).use { it.body?.bytes() ?: throw IOException("Empty download") }
         dir.mkdirs()
         val name = safeFileName(json.optString("file_name").ifBlank { result.fileName }.ifBlank { "${result.fileId}.srt" })
         return File(dir, "${result.fileId}-$name").apply { writeBytes(bytes) }

@@ -135,10 +135,10 @@ object SubtitleFile {
      */
     fun retime(text: String, format: SubtitleFormat, retime: Retime): String = when (format) {
         SubtitleFormat.SRT -> text.lineSequence().joinToString("\n") { line ->
-            if (!line.contains("-->")) line else srtTime.replace(line) { m -> formatSrt(retime.apply(timestamp(m.value)!!)) }
+            if (!line.contains("-->")) line else srtTime.replace(line) { m -> timestamp(m.value)?.let { formatSrt(retime.apply(it)) } ?: m.value }
         }
         SubtitleFormat.VTT -> text.lineSequence().joinToString("\n") { line ->
-            if (!line.contains("-->")) line else vttTime.replace(line) { m -> formatVtt(retime.apply(timestamp(m.value)!!)) }
+            if (!line.contains("-->")) line else vttTime.replace(line) { m -> timestamp(m.value)?.let { formatVtt(retime.apply(it)) } ?: m.value }
         }
         SubtitleFormat.ASS -> text.lineSequence().joinToString("\n") { line ->
             if (!line.trimStart().startsWith("Dialogue:", true)) {
@@ -148,7 +148,7 @@ object SubtitleFile {
                 var count = 0
                 assTime.replace(line) { m ->
                     count++
-                    if (count > 2) m.value else formatAss(retime.apply(assTimestamp(m.value)!!))
+                    if (count > 2) m.value else assTimestamp(m.value)?.let { formatAss(retime.apply(it)) } ?: m.value
                 }
             }
         }

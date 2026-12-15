@@ -117,7 +117,7 @@ fun BrowseScreen(
         ).joinToString("   ·   "),
     ) {
         when {
-            error != null -> Message("Couldn't open this folder", error!!) {
+            error != null -> Message("Couldn't open this folder", error.orEmpty()) {
                 Button(onClick = { attempt++ }, modifier = Modifier.focusRequester(focus)) { Text("Try again") }
                 LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
             }

@@ -57,7 +57,7 @@ object AudioSpeech {
                     if (!inputDone) {
                         val inIndex = codec.dequeueInputBuffer(10_000)
                         if (inIndex >= 0) {
-                            val buffer = codec.getInputBuffer(inIndex)!!
+                            val buffer = codec.getInputBuffer(inIndex) ?: throw IllegalStateException("The TV's audio decoder stopped responding")
                             val size = extractor.readSampleData(buffer, 0)
                             val time = extractor.sampleTime
                             if (size < 0 || time > maxMs * 1000) {
@@ -80,7 +80,8 @@ object AudioSpeech {
                             detector = SpeechDetector(out.getInteger(MediaFormat.KEY_SAMPLE_RATE))
                         }
                         outIndex >= 0 -> {
-                            val buffer = codec.getOutputBuffer(outIndex)!!.order(ByteOrder.nativeOrder())
+                            val buffer = codec.getOutputBuffer(outIndex)?.order(ByteOrder.nativeOrder())
+                                ?: throw IllegalStateException("The TV's audio decoder stopped responding")
                             val d = detector ?: SpeechDetector(format.getInteger(MediaFormat.KEY_SAMPLE_RATE)).also { detector = it }
                             val frames = if (floatPcm) info.size / 4 / channels else info.size / 2 / channels
                             if (mono.size < frames) mono = FloatArray(frames)

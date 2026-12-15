@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 data class DeviceCode(val deviceCode: String, val userCode: String, val url: String, val intervalSeconds: Int, val expiresInSeconds: Int)
 
@@ -51,11 +52,18 @@ object Trakt {
             delay(interval)
             val body = JSONObject().put("code", code.deviceCode).put("client_id", settings.traktClientId.trim())
                 .put("client_secret", settings.traktClientSecret.trim()).toString().toRequestBody(JSON)
-            val response = Net.client.newCall(request("/oauth/device/token", auth = false).post(body).build()).execute()
+            // A dropped connection while polling is not a refusal: keep waiting until the code expires.
+            val response = try {
+                Net.client.newCall(request("/oauth/device/token", auth = false).post(body).build()).execute()
+            } catch (e: IOException) {
+                continue
+            }
             response.use {
                 when (it.code) {
                     200 -> {
-                        saveTokens(JSONObject(it.body!!.string()))
+                        val tokens = it.body?.string()?.let { text -> runCatching { JSONObject(text) }.getOrNull() }
+                            ?: return@withContext false
+                        saveTokens(tokens)
                         return@withContext true
                     }
                     400 -> Unit // still waiting

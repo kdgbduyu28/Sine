@@ -105,8 +105,8 @@ class SmartSubtitles(private val context: Context, private val settings: AppSett
             search(request).onEach { last = it }.first { it.waitingFor.isEmpty() }
         } ?: last
         val best = final?.results?.firstOrNull()
-        if (!SubtitleRanker.confident(best)) return null
-        val file = download(best!!, request, item.uri)
+        if (best == null || !SubtitleRanker.confident(best)) return null
+        val file = download(best, request, item.uri)
         return FoundSubtitle(file, best)
     }
 

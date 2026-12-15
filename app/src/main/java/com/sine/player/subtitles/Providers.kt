@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
@@ -82,7 +83,7 @@ class PodnapisiProvider : SubtitleProvider {
     override fun download(candidate: SubtitleCandidate, request: SubtitleRequest, dir: File): File {
         val bytes = Net.execute(
             Request.Builder().url("$BASE/${candidate.id}/download?container=zip").header("User-Agent", Net.USER_AGENT).build(),
-        ).use { it.body!!.bytes() }
+        ).use { it.body?.bytes() ?: throw IOException("Empty download") }
         return SubtitleArchives.save(bytes, "podnapisi-${candidate.id}", request.query, dir)
     }
 
@@ -144,7 +145,7 @@ class SubDlProvider(private val apiKey: String) : SubtitleProvider {
     override fun download(candidate: SubtitleCandidate, request: SubtitleRequest, dir: File): File {
         val bytes = Net.execute(
             Request.Builder().url("https://dl.subdl.com" + candidate.handle).header("User-Agent", Net.USER_AGENT).build(),
-        ).use { it.body!!.bytes() }
+        ).use { it.body?.bytes() ?: throw IOException("Empty download") }
         return SubtitleArchives.save(bytes, "subdl-${candidate.id}", request.query, dir)
     }
 
