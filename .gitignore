@@ -9,3 +9,10 @@ captures/
 keystore.properties
 *.jks
 *.keystore
+
+# Secrets and local settings
+.env
+.env.*
+key.properties
+.claude/settings.local.json
+!.env.example
