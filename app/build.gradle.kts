@@ -60,7 +60,19 @@ android {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Without a release keystore, fall back to the debug key so local release builds still install.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // In CI (CI env var set) a release build must be signed with the real key: fail loudly instead.
+            val releaseSigning = signingConfigs.findByName("release")
+            signingConfig = when {
+                releaseSigning != null -> releaseSigning
+                System.getenv("CI") == null -> signingConfigs.getByName("debug")
+                gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } ->
+                    throw GradleException(
+                        "Release signing is not configured: set SINE_KEYSTORE_FILE, SINE_KEYSTORE_PASSWORD, " +
+                            "SINE_KEY_ALIAS and SINE_KEY_PASSWORD (or keystore.properties). " +
+                            "CI refuses to publish a debug-signed release APK."
+                    )
+                else -> null
+            }
         }
     }
 
