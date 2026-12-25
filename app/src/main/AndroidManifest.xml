@@ -47,6 +47,8 @@
     <application
         android:name=".SineApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:enableOnBackInvokedCallback="true"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"

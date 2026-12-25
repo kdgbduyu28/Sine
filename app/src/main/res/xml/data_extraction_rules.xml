@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer; same list as backup_rules.xml. Moving straight to a new device still copies everything. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="settings.xml" />
+        <exclude domain="sharedpref" path="smb_servers.xml" />
+        <exclude domain="sharedpref" path="remote_servers.xml" />
+        <exclude domain="sharedpref" path="live_tv.xml" />
+        <exclude domain="sharedpref" path="profiles.xml" />
+        <exclude domain="sharedpref" path="phone_remote.xml" />
+    </cloud-backup>
+</data-extraction-rules>
