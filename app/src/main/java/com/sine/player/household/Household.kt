@@ -24,7 +24,6 @@ import java.io.BufferedInputStream
 import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -56,9 +55,9 @@ data class NowPlayingState(
 data class Handoff(val uri: String, val title: String, val folder: String?, val positionMs: Long, val from: String)
 
 /**
- * Sine TVs on the same network find each other over mDNS and talk plain HTTP on the LAN. Every
- * request carries the household code; a TV with a different code gets 403, so a neighbour's Sine
- * on shared Wi-Fi can't read your servers or progress.
+ * Sine TVs on the same network find each other over mDNS and send each other encrypted messages
+ * over HTTP on the LAN (see [HouseholdKey]). Someone without the household code gets 403 and can't
+ * read what passes by, so a neighbour on shared Wi-Fi can't get at your servers or progress.
  */
 @UnstableApi
 class Household(private val context: Context) {
@@ -67,6 +66,10 @@ class Household(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newCachedThreadPool()
     private var server: ServerSocket? = null
+    @Volatile private var key: HouseholdKey? = null
+    private val seen = SeenRequests()
+    /** Goes up with every start and stop, so a start that was overtaken does nothing. */
+    private var generation = 0
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -89,12 +92,22 @@ class Household(private val context: Context) {
 
     fun start() {
         if (server != null || !settings.householdEnabled) return
+        val mine = ++generation
+        val code = settings.householdCode()
+        pool.execute {
+            val derived = runCatching { HouseholdKey.from(code) }.getOrNull() ?: return@execute
+            main.post { if (mine == generation) runCatching { open(derived) } }
+        }
+    }
+
+    private fun open(derived: HouseholdKey) {
+        key = derived
         val socket = ServerSocket(0, 16)
         server = socket
         pool.execute {
             while (!socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                pool.execute { runCatching { serve(client) } }
+                pool.execute { runCatching { serve(client, derived) } }
             }
         }
         val manager = context.getSystemService(NsdManager::class.java)
@@ -104,7 +117,7 @@ class Household(private val context: Context) {
             serviceType = SERVICE_TYPE
             port = socket.localPort
             setAttribute("id", settings.deviceId())
-            setAttribute("hh", tag(settings.householdCode()))
+            setAttribute("hh", derived.tag)
         }
         registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) = Unit
@@ -117,6 +130,8 @@ class Household(private val context: Context) {
     }
 
     fun stop() {
+        generation++
+        key = null
         runCatching { registration?.let { nsd?.unregisterService(it) } }
         runCatching { discovery?.let { nsd?.stopServiceDiscovery(it) } }
         registration = null
@@ -182,7 +197,7 @@ class Household(private val context: Context) {
                     val id = info.attributes["id"]?.let { String(it) }
                     val hh = info.attributes["hh"]?.let { String(it) }
                     val host = info.host?.hostAddress
-                    if (id != null && host != null && id != settings.deviceId() && hh == tag(settings.householdCode())) {
+                    if (id != null && host != null && id != settings.deviceId() && hh == key?.tag) {
                         found[id] = Peer(id, info.serviceName, host, info.port)
                         peers = found.values.sortedBy { it.name }
                     }
@@ -196,30 +211,34 @@ class Household(private val context: Context) {
 
     // region Client
 
-    private fun request(peer: Peer, path: String) = Request.Builder()
-        .url(peer.base + path)
-        .header(HEADER, settings.householdCode())
-        .header("User-Agent", Net.USER_AGENT)
-
-    private fun call(request: Request): String = http.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) error(if (response.code == 403) "That TV is in a different household" else "That TV replied ${response.code}")
-        response.body?.string().orEmpty()
+    private fun call(peer: Peer, method: String, path: String, body: String = ""): String {
+        val key = key ?: error("Multi-room is off")
+        val sealed = key.sealRequest(JSONObject().put("method", method).put("path", path).put("body", body))
+        val request = Request.Builder().url(peer.base + PATH).header("User-Agent", Net.USER_AGENT)
+            .post(sealed.bytes.toRequestBody(BINARY)).build()
+        val reply = http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error(if (response.code == 403) "That TV is in a different household" else "That TV replied ${response.code}")
+            key.openReply(response.body?.bytes() ?: ByteArray(0), sealed.id) ?: error("That TV is in a different household")
+        }
+        val status = reply.optInt("status")
+        if (status != 200) error("That TV replied $status")
+        return reply.optString("body")
     }
 
     suspend fun nowPlaying(peer: Peer): NowPlayingState? = withContext(Dispatchers.IO) {
-        runCatching { call(request(peer, "/now").build()).ifBlank { null }?.let { NowPlayingState.fromJson(JSONObject(it)) } }.getOrNull()
+        runCatching { call(peer, "GET", "/now").ifBlank { null }?.let { NowPlayingState.fromJson(JSONObject(it)) } }.getOrNull()
     }
 
     suspend fun sendControl(peer: Peer, action: String, positionMs: Long) = withContext(Dispatchers.IO) {
         runCatching {
-            call(request(peer, "/control").post(JSONObject().put("action", action).put("pos", positionMs).toString().toRequestBody(JSON)).build())
+            call(peer, "POST", "/control", JSONObject().put("action", action).put("pos", positionMs).toString())
         }
     }
 
     suspend fun handoff(peer: Peer, state: NowPlayingState): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val body = state.toJson().put("from", settings.deviceName())
-            call(request(peer, "/handoff").post(body.toString().toRequestBody(JSON)).build())
+            call(peer, "POST", "/handoff", body.toString())
             Unit
         }
     }
@@ -230,10 +249,10 @@ class Household(private val context: Context) {
         var changed = 0
         peers.forEach { peer ->
             runCatching {
-                val theirs = ResumeStore.fromJson(JSONArray(call(request(peer, "/progress?profile=${enc(profile)}").build())))
+                val theirs = ResumeStore.fromJson(JSONArray(call(peer, "GET", "/progress?profile=${enc(profile)}")))
                 changed += app.resume.merge(theirs, peer.name)
                 val ours = ResumeStore.toJson(app.resume.all().filter { it.fromDevice == null })
-                call(request(peer, "/progress?profile=${enc(profile)}&from=${enc(settings.deviceName())}").post(ours.toString().toRequestBody(JSON)).build())
+                call(peer, "POST", "/progress?profile=${enc(profile)}&from=${enc(settings.deviceName())}", ours.toString())
             }
         }
         changed
@@ -241,7 +260,7 @@ class Household(private val context: Context) {
 
     /** Copies SMB, WebDAV, SFTP, NFS and media-server setups from [peer]. Returns how many arrived. */
     suspend fun copyServers(peer: Peer): Int = withContext(Dispatchers.IO) {
-        val json = JSONObject(call(request(peer, "/servers").build()))
+        val json = JSONObject(call(peer, "GET", "/servers"))
         withContext(Dispatchers.Main) {
             app.smbServers.import(json.optJSONArray("smb") ?: JSONArray()) + app.remoteServers.import(json.optJSONArray("remote") ?: JSONArray())
         }
@@ -251,12 +270,11 @@ class Household(private val context: Context) {
 
     // region Server
 
-    private fun serve(socket: Socket) {
+    private fun serve(socket: Socket, key: HouseholdKey) {
         socket.use { s ->
             s.soTimeout = 10_000
             val input = BufferedInputStream(s.getInputStream())
             val requestLine = readLine(input) ?: return
-            val (method, target) = requestLine.split(' ').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "/") }
             val headers = HashMap<String, String>()
             while (true) {
                 val line = readLine(input) ?: return
@@ -265,16 +283,20 @@ class Household(private val context: Context) {
                 if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
             }
             val length = headers["content-length"]?.toIntOrNull()?.coerceAtMost(4 * 1024 * 1024) ?: 0
-            val body = if (length > 0) String(input.readNBytesCompat(length)) else ""
-            val (status, response) = if (headers[HEADER.lowercase()] != settings.householdCode()) {
-                403 to "{}"
+            val request = if (requestLine.startsWith("POST $PATH ")) key.openRequest(input.readNBytesCompat(length)) else null
+            // Made without the code, or a recording of an earlier one.
+            val allowed = request != null && seen.add(request.id)
+            val bytes = if (request != null && allowed) {
+                val o = request.content
+                val (status, response) = runCatching { route(o.optString("method"), o.optString("path"), o.optString("body")) }
+                    .getOrElse { 500 to "{}" }
+                key.sealReply(JSONObject().put("status", status).put("body", response), request.id)
             } else {
-                runCatching { route(method, target, body) }.getOrElse { 500 to JSONObject().put("error", it.message).toString() }
+                ByteArray(0)
             }
-            val bytes = response.toByteArray()
             val out = s.getOutputStream()
             out.write(
-                ("HTTP/1.1 $status ${if (status == 200) "OK" else "Error"}\r\nContent-Type: application/json\r\n" +
+                ("HTTP/1.1 ${if (allowed) "200 OK" else "403 Forbidden"}\r\nContent-Type: application/octet-stream\r\n" +
                     "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(),
             )
             out.write(bytes)
@@ -351,19 +373,8 @@ class Household(private val context: Context) {
 
     companion object {
         const val SERVICE_TYPE = "_sine._tcp."
-        const val HEADER = "X-Sine-Household"
-        private val JSON = "application/json".toMediaType()
-
-        /** A short public fingerprint of the code, so TVs only list peers from the same household. */
-        fun tag(code: String): String =
-            MessageDigest.getInstance("SHA-256").digest("sine-household:$code".toByteArray()).take(4).joinToString("") { "%02x".format(it) }
-
-        /** Six easy-to-type characters (no 0/O or 1/I). */
-        fun newCode(): String {
-            val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-            val random = java.security.SecureRandom()
-            return (1..6).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
-        }
+        private const val PATH = "/household"
+        private val BINARY = "application/octet-stream".toMediaType()
 
         private fun enc(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
     }
