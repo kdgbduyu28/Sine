@@ -66,7 +66,11 @@ class DownloadStore(private val file: File) {
 
     @Synchronized
     fun add(downloads: List<Download>): Int {
-        val fresh = downloads.filter { d -> items.none { it.sourceUri == d.sourceUri } }
+        val taken = items.mapTo(HashSet()) { it.localPath.lowercase() }
+        val fresh = downloads.filter { d -> items.none { it.sourceUri == d.sourceUri } }.map { d ->
+            // Two shows can both have "Season 1/01.mkv"; sharing a file would overwrite one with the other.
+            d.copy(localPath = uniquePath(d.localPath, taken)).also { taken += it.localPath.lowercase() }
+        }
         if (fresh.isEmpty()) return 0
         items = items + fresh
         save(force = true)
@@ -79,6 +83,14 @@ class DownloadStore(private val file: File) {
         val updated = change(current)
         items = items.map { if (it.id == id) updated else it }
         save(force)
+    }
+
+    /** A worker that was stopped leaves its item marked as running; put it back in the queue. */
+    @Synchronized
+    fun requeueInterrupted() {
+        if (items.none { it.status == DownloadStatus.RUNNING }) return
+        items = items.map { if (it.status == DownloadStatus.RUNNING) it.copy(status = DownloadStatus.QUEUED) else it }
+        save(force = true)
     }
 
     @Synchronized
@@ -119,7 +131,7 @@ class DownloadStore(private val file: File) {
 
     private fun load(): List<Download> = runCatching {
         val array = JSONArray(file.readText())
-        (0 until array.length()).map { decode(array.getJSONObject(it)) }
+        (0 until array.length()).mapNotNull { i -> runCatching { decode(array.getJSONObject(i)) }.getOrNull() }
             // A download that was running when the app died resumes from its .part file.
             .map { if (it.status == DownloadStatus.RUNNING) it.copy(status = DownloadStatus.QUEUED) else it }
     }.getOrDefault(emptyList())
@@ -184,6 +196,15 @@ class DownloadStore(private val file: File) {
                     )
                 },
             )
+        }
+
+        /** [path] in a folder of its own ("Season 1 (2)") when another download already uses it. */
+        fun uniquePath(path: String, taken: Set<String>): String {
+            if (path.lowercase() !in taken) return path
+            val file = File(path)
+            return generateSequence(2) { it + 1 }
+                .map { n -> File("${file.parent} ($n)", file.name).path }
+                .first { it.lowercase() !in taken }
         }
 
         /** Keeps names valid on FAT/exFAT USB drives. */
