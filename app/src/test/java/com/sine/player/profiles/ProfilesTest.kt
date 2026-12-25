@@ -21,6 +21,9 @@ class ProfilesTest {
         assertFalse(kid.allows("smb://nas/Media/KidsHorror/x.mkv"))
         assertFalse(kid.allows("smb://nas/Media/Movies/x.mkv"))
         assertTrue(Profile(name = "Me").allows("smb://anything"))
+        assertFalse(kid.allows("smb://nas/Media/Kids/../Movies/x.mkv"))
+        assertFalse(kid.allows("smb://nas/Media/Kids/%2E%2e%2FMovies/x.mkv"))
+        assertTrue(kid.allows("smb://nas/Media/Kids/Wait...%20What.mkv"))
     }
 
     @Test

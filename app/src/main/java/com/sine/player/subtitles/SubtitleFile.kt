@@ -24,8 +24,13 @@ object SubtitleFile {
         else -> SubtitleFormat.SRT
     }
 
-    /** Subtitle files come in UTF-8 or an old Windows code page; try UTF-8 strictly first. */
+    /** Subtitle files come in UTF-8, UTF-16 with a byte order mark, or an old Windows code page; try UTF-8 strictly first. */
     fun decode(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            val mark = (bytes[0].toInt() and 0xff shl 8) or (bytes[1].toInt() and 0xff)
+            if (mark == 0xFFFE) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            if (mark == 0xFEFF) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
         val strict = Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)

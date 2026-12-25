@@ -122,7 +122,10 @@ object MkvChapters {
                 CLUSTER -> break
             }
             if (e.size < 0) break
-            p = (start + e.size).toInt()
+            // A damaged size could point back to where we've been, or past what an Int holds.
+            val next = start + e.size
+            if (next >= head.size) break
+            p = next.toInt()
         }
         val at = chaptersAt ?: return emptyList()
         val elementHead = read(at, 16)

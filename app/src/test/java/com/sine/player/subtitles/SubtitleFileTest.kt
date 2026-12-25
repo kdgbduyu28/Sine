@@ -62,6 +62,12 @@ class SubtitleFileTest {
     }
 
     @Test
+    fun `decodes UTF-16 with a byte order mark`() {
+        assertEquals("café", SubtitleFile.decode(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "café".toByteArray(Charsets.UTF_16LE)))
+        assertEquals("café", SubtitleFile.decode(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + "café".toByteArray(Charsets.UTF_16BE)))
+    }
+
+    @Test
     fun `writes SRT`() {
         assertEquals("1\n00:00:01,500 --> 01:00:00,000\nHi\n\n", SubtitleFile.toSrt(listOf(Cue(1500, 3_600_000, "Hi"))))
     }

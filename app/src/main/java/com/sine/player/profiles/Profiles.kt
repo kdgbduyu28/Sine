@@ -38,10 +38,16 @@ data class Profile(
     fun checkPin(pin: String): Boolean = pinHash == null || pinHash == Profiles.hash(id, pin)
 
     fun allows(uri: String): Boolean =
-        (!kids || allowedRoots.any { root -> uri == root || uri.startsWith(root.trimEnd('/') + "/") }) &&
+        (!kids || !climbs(uri) && allowedRoots.any { root -> uri == root || uri.startsWith(root.trimEnd('/') + "/") }) &&
             (maxAge == null || com.sine.player.library.AgeRatings.fits(ageLookup(uri), maxAge))
 
     companion object {
+        /** "Kids/../Adults" starts with an allowed folder but ends up outside it. */
+        fun climbs(uri: String): Boolean = uri.replace("%2e", ".", ignoreCase = true)
+            .replace("%2f", "/", ignoreCase = true)
+            .replace("%5c", "/", ignoreCase = true)
+            .split('/', '\\', '?', '#').any { it == ".." }
+
         /** Set by the library at startup: a file's minimum age, or null when unknown. */
         @Volatile var ageLookup: (String) -> Int? = { null }
 

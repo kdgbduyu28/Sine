@@ -420,7 +420,7 @@ class MpvPlayer(
     override fun logMessage(prefix: String, level: Int, text: String) {
         // Keep the last error line so a failed file can say why.
         if (level <= MPV_LOG_LEVEL_ERROR) {
-            val line = "$prefix: ${text.trim()}"
+            val line = com.sine.player.diagnostics.Redact.urls("$prefix: ${text.trim()}")
             Log.w(TAG, line)
             handler.post { lastError = line }
         }

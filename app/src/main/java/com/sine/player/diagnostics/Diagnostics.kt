@@ -24,7 +24,7 @@ object Diagnostics {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
                 val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
-                crashFile(context).writeText("${header()}\nThread: ${thread.name}\n\n$trace")
+                crashFile(context).writeText("${header()}\nThread: ${thread.name}\n\n${Redact.urls(trace)}")
             }
             previous?.uncaughtException(thread, error)
         }
@@ -47,7 +47,7 @@ object Diagnostics {
     fun log(maxLines: Int = 2000): String = runCatching {
         val process = ProcessBuilder("logcat", "-d", "-v", "time", "--pid=${Process.myPid()}", "-t", maxLines.toString())
             .redirectErrorStream(true).start()
-        process.inputStream.bufferedReader().readText().also { process.waitFor() }
+        Redact.urls(process.inputStream.bufferedReader().readText().also { process.waitFor() })
     }.getOrElse { "Couldn't read the log: ${it.message}" }
 
     /** Saves header + crash + log to Sine/logs on internal storage (or the app folder). */

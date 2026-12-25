@@ -54,4 +54,11 @@ class ProvidersTest {
         assertEquals("two", String(bytes))
         assertEquals("subtitle.srt", SubtitleArchives.pick("1\n".toByteArray(), SubtitleQuery("x"))!!.first)
     }
+
+    @Test
+    fun `site ids can't point outside the subtitle folder`() {
+        assertEquals("podnapisi-_.._.._x", SubtitleArchives.safeName("podnapisi-/../../x"))
+        assertEquals("_x", SubtitleArchives.safeName("../x"))
+        assertEquals("subtitle", SubtitleArchives.safeName(".."))
+    }
 }
