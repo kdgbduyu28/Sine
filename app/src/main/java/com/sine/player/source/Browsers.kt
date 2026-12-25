@@ -74,7 +74,8 @@ object Browsers {
             if (scheme in fileSchemes) {
                 entries.sortedWith(compareByDescending<MediaEntry> { it.isDirectory }.thenBy(MediaFiles.naturalOrder) { it.name })
             } else {
-                entries
+                // Servers can list one item twice, which the folder screen can't show.
+                entries.distinctBy { it.uri }
             }
         }
 

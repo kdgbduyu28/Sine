@@ -108,4 +108,10 @@ class LiveTvParsersTest {
         assertEquals("hd:2.1", channels[0].id)
         assertEquals("HD", channels[0].group)
     }
+
+    @Test
+    fun `two tuner channels with one number get their own ids`() {
+        val lineup = org.json.JSONArray("""[{"GuideNumber":"5.1","GuideName":"A","URL":"http://t/a"},{"GuideNumber":"5.1","GuideName":"B","URL":"http://t/b"}]""")
+        assertEquals(listOf("hd:5.1", "hd:5.1#2"), HdHomeRun.parseLineup(lineup, "hd").map { it.id })
+    }
 }

@@ -64,7 +64,7 @@ fun SearchScreen(
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     LaunchedEffect(query) {
         delay(250)
-        val local = SineSearch.search(query)
+        val local = SineSearch.search(query).distinctBy { it.kind to it.target }
         results = local
         if (query.length < 2) return@LaunchedEffect
         // Then whatever the media servers have, after the local matches.
@@ -75,7 +75,8 @@ fun SearchScreen(
                 runCatching { ServerSearch.search(server, query, app.settings.deviceId()) }.getOrDefault(emptyList())
             }
         }.filter { profile.allows(it.target) && local.none { l -> l.target == it.target } }
-        results = local + fromServers
+        // Plex lists one title under several headings; the same row twice would crash the list.
+        results = (local + fromServers).distinctBy { it.kind to it.target }
     }
 
     Page("Search", "Movies, shows, episodes and things you've been watching") {

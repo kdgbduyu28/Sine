@@ -190,7 +190,7 @@ class LiveTv(private val context: Context) {
         }
         // A source removed while this ran stays removed.
         val current = sources.map { it.id }.toSet()
-        channels = allChannels.filter { it.sourceId in current }
+        channels = allChannels.filter { it.sourceId in current }.distinctBy { it.id }
         registerHeaders()
         guide = allGuide.mapValues { (_, list) -> list.sortedBy { it.startMs }.distinctBy { it.startMs } }
         refreshedAt = now
