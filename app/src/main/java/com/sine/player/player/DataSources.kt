@@ -26,6 +26,7 @@ import java.io.InputStream
 @UnstableApi
 class SmbDataSource : BaseDataSource(true) {
     private var file: File? = null
+    private var started = false
     private var uri: Uri? = null
     private var filePosition = 0L
     private var bytesRemaining = 0L
@@ -47,7 +48,11 @@ class SmbDataSource : BaseDataSource(true) {
             throw DataSourceException(e, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
         }
         file = opened
-        val length = opened.getFileInformation(FileStandardInformation::class.java).endOfFile
+        val length = try {
+            opened.getFileInformation(FileStandardInformation::class.java).endOfFile
+        } catch (e: Exception) {
+            throw DataSourceException(e, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+        }
         if (dataSpec.position > length) {
             throw DataSourceException(androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
@@ -55,6 +60,7 @@ class SmbDataSource : BaseDataSource(true) {
         bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else length - dataSpec.position
         bufferLength = 0
         fillSize = FIRST_FILL
+        started = true
         transferStarted(dataSpec)
         return bytesRemaining
     }
@@ -102,6 +108,10 @@ class SmbDataSource : BaseDataSource(true) {
         file?.let {
             file = null
             runCatching { it.close() }
+        }
+        // Only a transfer that got going may be reported as ended; the bandwidth meter throws otherwise.
+        if (started) {
+            started = false
             transferEnded()
         }
     }
@@ -131,6 +141,10 @@ abstract class StreamDataSource : BaseDataSource(true) {
             openStream(dataSpec.uri, dataSpec.position)
         } catch (e: Exception) {
             throw DataSourceException(e, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+        }
+        if (length in 0 until dataSpec.position) {
+            runCatching { input.close() }
+            throw DataSourceException(androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
         stream = BufferedInputStream(input, BUFFER)
         bytesRemaining = when {

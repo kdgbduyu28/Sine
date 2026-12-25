@@ -309,7 +309,9 @@ class Household(private val context: Context) {
             "POST /progress" -> {
                 val store = storeFor(query["profile"]) ?: return 200 to "{}"
                 val from = query["from"]?.ifBlank { null } ?: "another TV"
-                main.post { store.merge(ResumeStore.fromJson(JSONArray(body)), from) }
+                // Parsed here, where a cut-off or malformed body is an error reply rather than a crash.
+                val records = ResumeStore.fromJson(JSONArray(body))
+                main.post { store.merge(records, from) }
                 200 to "{}"
             }
             "GET /servers" -> 200 to JSONObject().put("smb", app.smbServers.export()).put("remote", app.remoteServers.export()).toString()

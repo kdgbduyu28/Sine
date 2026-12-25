@@ -4,6 +4,7 @@ import android.net.Uri
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.security.bc.BCSecurityProvider
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
@@ -55,10 +56,13 @@ class SmbConnections(private val servers: SmbServers) {
     /** Runs [block] against the share in [location], reconnecting once if the cached session died. */
     fun <T> withShare(location: SmbLocation, block: (DiskShare) -> T): T {
         val server = servers.forUri(location.host, location.share)
+        var used: DiskShare? = null
         return try {
-            block(share(location, server))
+            block(share(location, server).also { used = it })
         } catch (e: Exception) {
-            evict(location)
+            // The session is fine when only the file isn't; closing it would cut off whatever is playing from it.
+            if (e is SMBApiException && isAboutTheFile(e.status.name)) throw e
+            evict(location, used)
             block(share(location, server))
         }
     }
@@ -91,8 +95,11 @@ class SmbConnections(private val servers: SmbServers) {
     }
 
     @Synchronized
-    private fun evict(location: SmbLocation) {
-        shares.remove(key(location))?.let { runCatching { it.close() } }
+    private fun evict(location: SmbLocation, broken: DiskShare?) {
+        // Another thread may already have reconnected; leave its share alone.
+        if (broken == null || shares[key(location)] !== broken) return
+        shares.remove(key(location))
+        runCatching { broken.close() }
     }
 
     private fun connect(location: SmbLocation, server: SmbServer?): DiskShare {
@@ -111,5 +118,13 @@ class SmbConnections(private val servers: SmbServers) {
     companion object {
         /** Large reads keep 4K remuxes (80–120 Mbps) fed over SMB. */
         const val READ_SIZE = 4 * 1024 * 1024
+
+        private val fileStatuses = setOf(
+            "STATUS_OBJECT_NAME_NOT_FOUND", "STATUS_OBJECT_PATH_NOT_FOUND", "STATUS_OBJECT_NAME_INVALID", "STATUS_NO_SUCH_FILE",
+            "STATUS_ACCESS_DENIED", "STATUS_SHARING_VIOLATION", "STATUS_DELETE_PENDING", "STATUS_NOT_A_DIRECTORY", "STATUS_FILE_IS_A_DIRECTORY",
+        )
+
+        /** Whether an SMB error status is about one file or folder rather than the connection. */
+        fun isAboutTheFile(status: String): Boolean = status in fileStatuses
     }
 }

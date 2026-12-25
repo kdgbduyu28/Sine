@@ -27,8 +27,12 @@ object WebDav {
     /** The saved server whose base URL is the longest prefix of [uri]. */
     fun serverFor(servers: List<RemoteServer>, uri: String): RemoteServer? {
         val http = RemoteUris.webDavToHttp(uri).lowercase(Locale.US)
+        // The match must end at a slash: http://nas is not http://nas.example.com, which would get its password.
         return servers.filter { it.kind == ServerKind.WEBDAV }
-            .filter { http.startsWith(RemoteUris.webDavToHttp(RemoteUris.webDavUri(it.address)).lowercase(Locale.US).trimEnd('/')) }
+            .filter {
+                val base = RemoteUris.webDavToHttp(RemoteUris.webDavUri(it.address)).lowercase(Locale.US).trimEnd('/')
+                http.trimEnd('/') == base || http.startsWith("$base/")
+            }
             .maxByOrNull { it.address.length }
     }
 

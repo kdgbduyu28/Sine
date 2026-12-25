@@ -77,6 +77,10 @@ class MpvPlayer(
     private var phase = Phase.IDLE
     private var pendingLoad: Pair<Int, Long>? = null
 
+    /** From loadfile until mpv has the file open; mpv drops seeks sent in between, so they wait here. */
+    private var opening = false
+    private var pendingSeekMs: Long? = null
+
     private var surfaceHolder: SurfaceHolder? = null
     private var surface: Surface? = null
     private val voName = if (options.mpvDirectOutput) "mediacodec_embed" else "gpu"
@@ -160,7 +164,7 @@ class MpvPlayer(
 
     private fun currentPositionMs(): Long {
         seekTargetMs?.let { return it }
-        val live = mpv?.takeIf { phase == Phase.LOADED }?.let { runCatching { it.getPropertyDouble("time-pos") }.getOrNull() }
+        val live = mpv?.takeIf { phase == Phase.LOADED && !opening }?.let { runCatching { it.getPropertyDouble("time-pos") }.getOrNull() }
         if (live != null) positionMs = (live * 1000).toLong()
         return positionMs.coerceAtLeast(0)
     }
@@ -227,9 +231,17 @@ class MpvPlayer(
         } else {
             seekTargetMs = target
             this.positionMs = target
-            mpv?.command(arrayOf("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute"))
+            when {
+                pendingLoad != null -> pendingLoad = index to target
+                opening -> pendingSeekMs = target
+                else -> seekNow(target)
+            }
         }
         return done()
+    }
+
+    private fun seekNow(targetMs: Long) {
+        mpv?.command(arrayOf("seek", String.format(Locale.US, "%.3f", targetMs / 1000.0), "absolute"))
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
@@ -276,6 +288,9 @@ class MpvPlayer(
         val lib = mpv ?: return
         // Item uids stay the same, so Media3 reports a transition rather than a new playlist.
         index = newIndex
+        // A player error is only valid while idle; opening another file starts afresh.
+        error = null
+        pendingSeekMs = null
         if (surface == null) {
             // mpv needs a surface before it can set up video; PlayerView attaches one right away.
             pendingLoad = newIndex to startMs
@@ -299,6 +314,7 @@ class MpvPlayer(
         lib.setPropertyString("start", if (startMs > 0) String.format(Locale.US, "%.3f", startMs / 1000.0) else "none")
         val target = resolve(uri)
         applyHeaders(lib, target)
+        opening = true
         lib.command(arrayOf("loadfile", discTarget(lib, target) ?: target, "replace"))
     }
 
@@ -352,7 +368,7 @@ class MpvPlayer(
             when (property) {
                 "duration" -> durationMs = (value * 1000).toLong()
                 "demuxer-cache-time" -> bufferedMs = (value * 1000).toLong()
-                "time-pos" -> if (seekTargetMs == null) positionMs = (value * 1000).toLong()
+                "time-pos" -> if (seekTargetMs == null && !opening) positionMs = (value * 1000).toLong()
             }
             if (property == "duration") invalidateState()
         }
@@ -364,7 +380,7 @@ class MpvPlayer(
                 "paused-for-cache", "seeking" -> if (phase == Phase.LOADED && playbackState != Player.STATE_ENDED) {
                     playbackState = if (value) Player.STATE_BUFFERING else Player.STATE_READY
                 }
-                "eof-reached" -> if (value && phase == Phase.LOADED) onEndReached()
+                "eof-reached" -> if (value && phase == Phase.LOADED && !opening) onEndReached()
             }
             invalidateState()
         }
@@ -380,6 +396,9 @@ class MpvPlayer(
                 MpvEvent.MPV_EVENT_START_FILE -> phase = Phase.LOADING
                 MpvEvent.MPV_EVENT_FILE_LOADED -> {
                     phase = Phase.LOADED
+                    opening = false
+                    pendingSeekMs?.let(::seekNow)
+                    pendingSeekMs = null
                     addExternalSubtitles()
                     readTracks()
                 }
@@ -425,6 +444,12 @@ class MpvPlayer(
     }
 
     private fun onEndReached() {
+        // A dropped connection looks like the end of the file to mpv. Don't mark it watched and move on.
+        if (MpvTracks.endedEarly(currentPositionMs(), durationMs)) {
+            error = PlaybackException("The connection was lost before the end of the video.", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            playbackState = Player.STATE_IDLE
+            return
+        }
         if (index < playlist.lastIndex) {
             discontinuity = Player.DISCONTINUITY_REASON_AUTO_TRANSITION
             load(index + 1, 0)
@@ -439,6 +464,7 @@ class MpvPlayer(
         phase = Phase.IDLE
         expectingStop = false
         if (expected || playbackState == Player.STATE_ENDED) return
+        opening = false
         val reason = lastError ?: if (wasLoading) "mpv couldn't open this file." else "mpv stopped playing this file."
         error = PlaybackException(
             reason,

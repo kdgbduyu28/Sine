@@ -31,6 +31,19 @@ class WebDavTest {
     }
 
     @Test
+    fun `a saved login only goes to its own server`() {
+        val nas = RemoteServer(kind = ServerKind.WEBDAV, name = "", address = "http://nas/dav", username = "me", password = "secret")
+        val servers = listOf(nas)
+        assertEquals(nas, WebDav.serverFor(servers, "webdav://nas/dav/Movies/a.mkv"))
+        assertEquals(nas, WebDav.serverFor(servers, "webdav://NAS/dav"))
+        assertNull(WebDav.serverFor(servers, "webdav://nas/davos/a.mkv"))
+        val root = listOf(nas.copy(address = "http://nas"))
+        assertNull(WebDav.serverFor(root, "webdav://nas.example.com/a.mkv"))
+        assertNull(WebDav.serverFor(root, "webdav://nas:8080/a.mkv"))
+        assertNull(WebDav.serverFor(root, "webdavs://nas/a.mkv"))
+    }
+
+    @Test
     fun `href paths stay encoded`() {
         assertEquals("/dav/Movies/a%20b.mkv", WebDav.rawPath("http://nas:8080/dav/Movies/a%20b.mkv"))
         assertEquals("/dav/x%20y/", WebDav.rawPath("/dav/x y/"))

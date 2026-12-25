@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import com.sine.player.player.MediaInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,5 +72,16 @@ class MpvTracksTest {
         assertEquals("en,eng", MpvTracks.languagePreference("en"))
         assertEquals("ja,jpn", MpvTracks.languagePreference("ja"))
         assertEquals("", MpvTracks.languagePreference(""))
+    }
+
+    @Test
+    fun `an end far from the end is a lost connection`() {
+        val film = 7_200_000L
+        assertTrue(MpvTracks.endedEarly(1_000_000, film))
+        assertFalse(MpvTracks.endedEarly(film - 5_000, film))
+        // A header that overstates the length a little is normal.
+        assertFalse(MpvTracks.endedEarly(film - 600_000, film))
+        assertFalse(MpvTracks.endedEarly(10_000, 50_000))
+        assertFalse(MpvTracks.endedEarly(10_000, -1))
     }
 }
