@@ -35,9 +35,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.sine.player.ui.announced
 import com.sine.player.ui.theme.SineColors
 
 /**
@@ -68,7 +73,8 @@ fun PinDialog(title: String, subtitle: String?, onSubmit: (String) -> Boolean, o
         if (position == 3) submit() else position++
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)), contentAlignment = Alignment.Center) {
+    // Above its siblings even when a page composes it before its own content.
+    Box(Modifier.zIndex(1f).fillMaxSize().background(Color.Black.copy(alpha = 0.75f)), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .width(560.dp)
@@ -97,6 +103,11 @@ fun PinDialog(title: String, subtitle: String?, onSubmit: (String) -> Boolean, o
                         }
                         else -> false
                     }
+                }
+                .semantics {
+                    paneTitle = title
+                    // Never the digits already entered, only the one being changed.
+                    stateDescription = "Digit ${position + 1} of 4, " + if (digits[position] < 0) "empty" else digits[position].toString()
                 }
                 .focusRequester(focus)
                 .focusable(),
@@ -137,6 +148,7 @@ fun PinDialog(title: String, subtitle: String?, onSubmit: (String) -> Boolean, o
                 error ?: "Number keys, or ▲▼ to change a digit and OK to go on",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (error != null) SineColors.danger else SineColors.muted,
+                modifier = Modifier.announced(),
             )
         }
     }

@@ -190,6 +190,14 @@ fun BrowseScreen(
             }
         }
     }
+    var hadMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(menuFor) {
+        if (menuFor != null) hadMenu = true
+        else if (hadMenu) {
+            hadMenu = false
+            runCatching { focus.requestFocus() }
+        }
+    }
     menuFor?.let { entry ->
         ActionMenu(entry.name, entryActions(entry, uri, onPlay, onPlayMusic, onOpenPhotos) { notice = it }) { menuFor = null }
     }

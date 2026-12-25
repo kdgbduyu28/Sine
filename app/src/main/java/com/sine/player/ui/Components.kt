@@ -29,6 +29,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -121,8 +123,10 @@ fun Tile(
 
 @Composable
 fun ProgressLine(progress: Float, modifier: Modifier = Modifier) {
+    val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
     Box(
         modifier
+            .semantics { contentDescription = "$percent percent" }
             .fillMaxWidth()
             .height(4.dp)
             .clip(RoundedCornerShape(2.dp))
@@ -146,14 +150,15 @@ fun SettingRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var focused by remember { mutableStateOf(false) }
     ListItem(
         selected = false,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
         headlineContent = { Text(label) },
         supportingContent = description?.let { { Text(it, maxLines = 3) } },
         trailingContent = {
-            Text(value, style = MaterialTheme.typography.titleMedium, color = SineColors.accent)
+            Text(value, style = MaterialTheme.typography.titleMedium, color = if (focused) Color.Unspecified else SineColors.accent)
         },
     )
 }
@@ -199,7 +204,7 @@ fun TvTextField(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             if (value.isEmpty() && placeholder.isNotEmpty()) {
-                Text(placeholder, color = SineColors.muted.copy(alpha = 0.6f), fontSize = 18.sp)
+                Text(placeholder, color = SineColors.muted.copy(alpha = 0.85f), fontSize = 18.sp)
             }
             BasicTextField(
                 value = value,
@@ -212,7 +217,7 @@ fun TvTextField(
                     keyboardType = if (password) KeyboardType.Password else keyboardType,
                     imeAction = ImeAction.Next,
                 ),
-                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
             )
         }
     }
@@ -236,6 +241,7 @@ fun Toast(message: String, modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.bodyLarge,
         color = SineColors.text,
         modifier = modifier
+            .announced()
             .padding(bottom = 32.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(SineColors.surfaceHigh)
