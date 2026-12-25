@@ -429,6 +429,7 @@ class PlayerSession(
         items = queue
         index = startIndex.coerceIn(0, queue.lastIndex)
         val item = queue[index]
+        resetForNewVideo(item)
         var position = startPositionMs ?: 0L
         if (startPositionMs == null) {
             resume.get(item.uri)?.takeIf { it.resumable }?.let { record ->
@@ -447,7 +448,52 @@ class PlayerSession(
             remembered == EngineKind.MPV.name || (remembered == null && settings.engineMode == EngineMode.MPV) -> EngineKind.MPV
             else -> EngineKind.MEDIA3
         }
+        // Until the first tick this is what a save would write, so it can't be the previous video's.
+        this.positionMs = position
         buildEngine(position, kind)
+    }
+
+    /** Another video opened in the same player: nothing about the last one may stick to it. */
+    private fun resetForNewVideo(item: PlayItem) {
+        lastItemUri?.takeIf { it != item.uri && isLive(it) }?.let { previousChannelUri = it }
+        lastItemUri = null
+        lastItemPosition = 0
+        lastItemDuration = 0
+        positionMs = 0
+        durationMs = 0
+        ended = false
+        error = null
+        autoSwitched = false
+        clearResumePrompt()
+        upNext = null
+        upNextCancelledFor = null
+        stillWatchingPrompt = false
+        autoAdvances = 0
+        wantPlay = true
+        if (slept) {
+            slept = false
+            host.onWake()
+        }
+        resetPerFile()
+    }
+
+    /** Sync offsets, boost and the second subtitle belong to one file; [restoreChoices] brings back saved ones. */
+    private fun resetPerFile() {
+        seekTargetMs = null
+        subtitleDelayMs = 0
+        audioDelayMs = 0
+        volumeBoost = 100
+        setSecondary(emptyList(), null)
+        engine?.let {
+            it.setSubtitleDelay(subtitleDelayMs)
+            it.setAudioDelay(totalAudioDelayMs)
+            it.setVolumeBoost(volumeBoost)
+        }
+    }
+
+    private fun clearResumePrompt() {
+        resumePrompt = null
+        holds -= HOLD_RESUME
     }
 
     /** Set once an HDR file needed mapping: later mpv engines in this session map too. */
@@ -942,7 +988,12 @@ class PlayerSession(
     private var channelDigitsAt = 0L
 
     val isLiveChannel: Boolean
-        get() = current?.uri?.let { com.sine.player.SineApp.instance.liveTv.channelFor(it) } != null
+        get() = current?.uri?.let(::isLive) == true
+
+    private fun isLive(uri: String) = com.sine.player.SineApp.instance.liveTv.channelFor(uri) != null
+
+    /** Live streams have a sliding window, not a place to come back to. */
+    private fun hasNoPosition(uri: String) = isLive(uri) || (uri.startsWith("http") && player?.isCurrentMediaItemLive == true)
 
     fun typeChannelDigit(digit: Int) {
         channelDigits = (channelDigits + digit).takeLast(4)
@@ -1018,7 +1069,7 @@ class PlayerSession(
         current?.let { item ->
             lastItemUri = item.uri
             lastItemPosition = positionMs
-            lastItemDuration = durationMs
+            lastItemDuration = if (hasNoPosition(item.uri)) 0 else durationMs
         }
         val now = System.currentTimeMillis()
         if (now - lastSavedAt > 10_000 && p.isPlaying) {
@@ -1029,6 +1080,9 @@ class PlayerSession(
 
     fun saveProgress(state: ProgressState = ProgressState.PAUSED) {
         val item = current ?: return
+        // Finished videos were saved as watched already; while "Continue watching?" is up the
+        // player sits at 0 and saving that would lose the very position being asked about.
+        if (ended || resumePrompt != null || hasNoPosition(item.uri)) return
         if (durationMs > 0) {
             resume.save(item.uri, item.title, item.folderUri, positionMs, durationMs)
             host.onProgress(item, positionMs, durationMs, state)
@@ -1061,7 +1115,7 @@ class PlayerSession(
             if (state == Player.STATE_READY) error = null
             if (state == Player.STATE_ENDED && !ended) {
                 ended = true
-                current?.let {
+                current?.takeIf { !hasNoPosition(it.uri) }?.let {
                     resume.save(it.uri, it.title, it.folderUri, durationMs, durationMs)
                     host.onProgress(it, durationMs, durationMs, ProgressState.STOPPED)
                 }
@@ -1074,18 +1128,30 @@ class PlayerSession(
             val p = player ?: return
             val newIndex = p.currentMediaItemIndex
             // Live TV: remember the channel we came from for the last-channel button.
-            if (previous != null && previous != mediaItem?.mediaId && com.sine.player.SineApp.instance.liveTv.channelFor(previous) != null) {
+            if (previous != null && previous != mediaItem?.mediaId && isLive(previous)) {
                 previousChannelUri = previous
             }
-            if (previous != null && previous != mediaItem?.mediaId) {
+            // Skipped past the "Continue watching?" question: its saved position stays as it was.
+            if (previous != null && previous != mediaItem?.mediaId && lastItemDuration > 0 && resumePrompt == null) {
                 items.firstOrNull { it.uri == previous }?.let { item ->
                     val finished = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-                    val position = if (finished) lastItemDuration else lastItemPosition
+                    val credits = if (chaptersFor == previous) segments.firstOrNull { it.type == SegmentType.CREDITS }?.startMs else null
+                    val position = if (finished) lastItemDuration else UpNext.positionWhenLeaving(lastItemPosition, lastItemDuration, credits)
                     resume.save(item.uri, item.title, item.folderUri, position, lastItemDuration)
-                    if (lastItemDuration > 0) host.onProgress(item, position, lastItemDuration, ProgressState.STOPPED)
+                    host.onProgress(item, position, lastItemDuration, ProgressState.STOPPED)
                 }
             }
             index = newIndex
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                // Saves triggered before the next tick mustn't write the last video's position to this one.
+                positionMs = p.currentPosition.coerceAtLeast(0)
+                durationMs = 0
+                resetPerFile()
+                if (resumePrompt != null) {
+                    clearResumePrompt()
+                    applyPlayWhenReady()
+                }
+            }
             videoFormat = null
             audioFormat = null
             droppedFrames = 0
@@ -1117,6 +1183,7 @@ class PlayerSession(
 
         override fun onTracksChanged(newTracks: Tracks) {
             tracks = newTracks
+            if (durationMs == 0L) durationMs = player?.duration?.takeIf { it != C.TIME_UNSET } ?: 0
             if (maybeSwitchForUnsupportedTracks(newTracks)) return
             val addedSubtitle = selectPendingSubtitle(newTracks)
             restoreChoices(newTracks, skipSubtitle = addedSubtitle)

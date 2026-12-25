@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.util.UnstableApi
@@ -76,7 +77,8 @@ class CastReceiverService : Service() {
         val server = ServerSocket(0)
         http = server
         pool.execute { acceptLoop(server) }
-        pool.execute { ssdpLoop(server.localPort) }
+        // Port 1900 can be taken and the network can drop; being invisible to phones beats crashing.
+        pool.execute { runCatching { ssdpLoop(server.localPort) }.onFailure { Log.w("SineCast", "Discovery stopped: ${it.message}") } }
     }
 
     override fun onDestroy() {
@@ -119,7 +121,11 @@ class CastReceiverService : Service() {
         socket.soTimeout = 30_000
         while (!socket.isClosed) {
             val packet = DatagramPacket(buffer, buffer.size)
-            val received = runCatching { socket.receive(packet); true }.getOrDefault(false)
+            val received = runCatching { socket.receive(packet); true }.getOrElse {
+                // With the network down receive() fails at once; don't spin until it's back.
+                if (it !is java.net.SocketTimeoutException && !socket.isClosed) Thread.sleep(1_000)
+                false
+            }
             if (System.currentTimeMillis() - lastNotify > 600_000) {
                 sendNotify(socket, httpPort, alive = true)
                 lastNotify = System.currentTimeMillis()

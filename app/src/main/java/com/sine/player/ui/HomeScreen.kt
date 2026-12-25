@@ -151,6 +151,16 @@ fun HomeScreen(
         runCatching { MusicRemote.connect(context) }
     }
 
+    // Closing the file access dialog would otherwise leave nothing focused.
+    var askedForAccess by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingVolume) {
+        if (pendingVolume != null) askedForAccess = true
+        else if (askedForAccess) {
+            askedForAccess = false
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+
     fun openVolume(volume: StorageVolume) {
         if (hasAccess) {
             onBrowse(volume.uri)
@@ -557,7 +567,8 @@ private fun FileAccessDialog(adbCommand: String, onOpenSettings: () -> Boolean, 
                 .width(680.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(SineColors.surface)
-                .padding(32.dp),
+                .padding(32.dp)
+                .dialogFocus("Allow access to your files"),
         ) {
             Text("Allow access to your files", style = MaterialTheme.typography.headlineSmall, color = SineColors.text)
             Spacer(Modifier.height(8.dp))

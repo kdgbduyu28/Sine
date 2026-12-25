@@ -39,7 +39,7 @@ fun ServerHomeRow(items: List<ServerHomeItem>, markNextUp: Boolean = true, onPla
     val context = LocalContext.current
     val showServer = items.map { it.serverName }.distinct().size > 1
     LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-        items(items, key = { it.entry.uri }) { item ->
+        items(items.distinctBy { it.entry.uri }, key = { it.entry.uri }) { item ->
             Column(Modifier.width(300.dp)) {
                 Surface(
                     onClick = { onPlay(item) },

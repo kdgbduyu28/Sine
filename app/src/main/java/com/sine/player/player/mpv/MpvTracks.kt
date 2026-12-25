@@ -42,6 +42,10 @@ data class MpvTrack(
 @UnstableApi
 object MpvTracks {
 
+    /** Whether playback "ended" well before the end: a server or connection that gave out, not the credits. */
+    fun endedEarly(positionMs: Long, durationMs: Long): Boolean =
+        durationMs > 0 && durationMs - positionMs > maxOf(60_000L, durationMs / 10)
+
     fun parseGroupId(groupId: String): Pair<String, Int>? {
         val parts = groupId.split(':')
         if (parts.size != 3 || parts[0] != "mpv") return null

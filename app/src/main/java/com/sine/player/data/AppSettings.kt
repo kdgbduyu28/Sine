@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import com.sine.player.household.HouseholdKey
 
 enum class DolbyVisionMode(val label: String, val description: String) {
     AUTO("Auto", "Dolby Vision when this device can decode it, otherwise the HDR10 base layer"),
@@ -179,12 +180,12 @@ class AppSettings(context: Context) {
     fun deviceId(): String = storedDeviceId.ifEmpty { java.util.UUID.randomUUID().toString().also { storedDeviceId = it } }
 
     /** Shared by every TV in the household; set by whichever TV joins another. */
-    fun householdCode(): String = storedHouseholdCode.ifEmpty {
-        com.sine.player.household.Household.newCode().also { storedHouseholdCode = it }
-    }
+    fun householdCode(): String =
+        // The six-character codes of earlier versions could be guessed, so they're replaced.
+        storedHouseholdCode.takeIf { it.length == HouseholdKey.CODE_LENGTH } ?: HouseholdKey.newCode().also { storedHouseholdCode = it }
 
     fun setHouseholdCode(code: String) {
-        storedHouseholdCode = code.trim().uppercase(java.util.Locale.US)
+        storedHouseholdCode = HouseholdKey.clean(code)
     }
 
     /** What other TVs call this one, e.g. "Living room". */

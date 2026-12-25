@@ -42,7 +42,8 @@ fun ActionMenu(title: String, actions: List<MenuAction>, onDismiss: () -> Unit) 
                 .width(560.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(SineColors.surface)
-                .padding(24.dp),
+                .padding(24.dp)
+                .dialogFocus(title),
         ) {
             Text(
                 title,

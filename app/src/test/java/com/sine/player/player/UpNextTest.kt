@@ -30,6 +30,15 @@ class UpNextTest {
     }
 
     @Test
+    fun `leaving during the credits counts as finished`() {
+        assertEquals(duration, UpNext.positionWhenLeaving(1_305_000, duration, 1_300_000))
+        assertEquals(1_200_000L, UpNext.positionWhenLeaving(1_200_000, duration, 1_300_000))
+        assertEquals(1_305_000L, UpNext.positionWhenLeaving(1_305_000, duration, null))
+        // An "opening credits" chapter isn't the end of the film.
+        assertEquals(300_000L, UpNext.positionWhenLeaving(300_000, duration, 60_000))
+    }
+
+    @Test
     fun `nothing without a duration`() {
         assertNull(UpNext.timing(10_000, 0, null))
     }

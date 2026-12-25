@@ -42,6 +42,12 @@ class StreamRecorderTest {
     }
 
     @Test
+    fun `segment names with spaces still resolve`() {
+        assertEquals("http://cdn/ch/seg%20one.ts", StreamRecorder.resolve("http://cdn/ch/index.m3u8?a=b|c", "seg one.ts"))
+        assertEquals("https://other/seg.ts", StreamRecorder.resolve("http://cdn/index.m3u8", "https://other/seg.ts"))
+    }
+
+    @Test
     fun `file names avoid characters file systems reject`() {
         val name = StreamRecorder.fileName("BBC One", "News: Late/Night?", 1_792_492_200_000L, "ts")
         assertTrue(name.startsWith("BBC One - News_ Late_Night_ - 2026-10-"))

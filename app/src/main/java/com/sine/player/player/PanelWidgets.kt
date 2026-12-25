@@ -28,12 +28,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.sine.player.ui.dialogFocus
 import com.sine.player.ui.theme.SineColors
 import kotlinx.coroutines.delay
 
@@ -67,7 +70,8 @@ internal fun SidePanel(title: String, focusIndex: Int, focusKey: Any = title, co
                 .fillMaxHeight()
                 .width(460.dp)
                 .background(SineColors.surface.copy(alpha = 0.97f))
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 28.dp)
+                .dialogFocus(title),
         ) {
             Text(title, style = MaterialTheme.typography.headlineSmall, color = SineColors.text, modifier = Modifier.padding(start = 12.dp, bottom = 16.dp))
             androidx.compose.runtime.CompositionLocalProvider(LocalPanelFocus provides PanelFocus(focusIndex, requester)) {
@@ -82,7 +86,7 @@ internal fun ChoiceRow(label: String, detail: String?, selected: Boolean, onClic
     ListItem(
         selected = selected,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.semantics { stateDescription = if (selected) "On" else "Off" },
         headlineContent = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = detail?.let { { Text(it) } },
         leadingContent = {
@@ -124,7 +128,7 @@ internal fun StepperRow(
     ListItem(
         selected = false,
         onClick = { onStep(1, 0) },
-        modifier = modifier.onPreviewKeyEvent { event ->
+        modifier = modifier.semantics { stateDescription = value }.onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when (event.key) {
                 Key.DirectionLeft -> { onStep(-1, event.nativeKeyEvent.repeatCount); true }

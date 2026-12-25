@@ -24,6 +24,10 @@ object UpNext {
         return null
     }
 
+    /** Where to say a video was left when moving on: leaving during the credits counts as finished. */
+    fun positionWhenLeaving(positionMs: Long, durationMs: Long, creditsStartMs: Long?): Long =
+        if (creditsStartMs != null && creditsStartMs > durationMs / 2 && positionMs >= creditsStartMs) durationMs else positionMs
+
     private fun ceilSeconds(ms: Long) = ((ms + 999) / 1000).toInt()
 }
 

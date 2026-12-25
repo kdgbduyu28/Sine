@@ -83,8 +83,11 @@ class StreamProxy(private val sources: DataSource.Factory) {
         pool.execute {
             while (!socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                pool.execute { serve(client) }
+                // mpv drops connections all the time; a failed read must not take the app down.
+                pool.execute { runCatching { serve(client) }.onFailure { Log.d(TAG, "Request dropped: ${it.message}") } }
             }
+            // If accepting ever fails, a closed socket makes the next request start a new one.
+            runCatching { socket.close() }
         }
         return socket
     }

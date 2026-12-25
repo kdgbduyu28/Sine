@@ -9,6 +9,7 @@ import com.sine.player.data.PlaybackRecord
 import com.sine.player.source.Browsers
 import com.sine.player.source.MediaEntry
 import com.sine.player.source.MediaFiles
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -24,34 +25,53 @@ object Library {
         private set
 
     private const val MAX_DEPTH = 5
+    private const val MAX_LOOKUP_FAILURES = 3
     private val posterNames = listOf("poster", "folder", "cover", "movie", "show")
 
     /** Kodi nfo and fanart found by the last scan, by library key; applied after TMDB. */
     private val nfoSources = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
 
+    /** Folders the running scan couldn't read (server off, drive unplugged); what was in them is kept. */
+    private val unreadable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     suspend fun scan() {
         if (scanning != null) return
         scanning = "Scanning…"
+        unreadable.clear()
         try {
             val movies = mutableListOf<Movie>()
             val shows = mutableListOf<Show>()
             store.roots.forEach { root ->
                 scanning = "Scanning ${Browsers.displayName(root.uri)}…"
-                runCatching {
+                try {
                     when (root.kind) {
                         LibraryKind.MOVIES -> movies += scanMovies(root.uri)
                         LibraryKind.SHOWS -> shows += scanShows(root.uri)
                     }
+                } catch (e: CancellationException) {
+                    // A stopped scan has only seen part of the folders; it mustn't replace the library.
+                    throw e
+                } catch (e: Exception) {
+                    unreadable += root.uri
                 }
             }
-            store.replaceContents(movies.distinctBy { it.file.uri }, mergeShows(shows))
+            movies += ScanMerge.keptMovies(store.movies, unreadable)
+            shows += ScanMerge.keptShows(store.shows, unreadable)
+            store.replaceContents(movies.distinctBy { it.file.uri }, ScanMerge.mergeShows(shows))
             fetchMetadata()
         } finally {
             scanning = null
         }
     }
 
-    private suspend fun list(uri: String): List<MediaEntry> = runCatching { Browsers.list(uri, showHidden = false) }.getOrDefault(emptyList())
+    private suspend fun list(uri: String): List<MediaEntry> = try {
+        Browsers.list(uri, showHidden = false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        unreadable += uri
+        emptyList()
+    }
 
     /** Remembers a title's nfo and fanart (either may be missing). */
     private fun noteNfo(key: String, folder: String, entries: List<MediaEntry>, videoName: String?) {
@@ -128,9 +148,13 @@ object Library {
         return showFolders.mapNotNull { (folder, name) ->
             val episodes = mutableListOf<Episode>()
             var poster: String? = null
+            var topEntries = emptyList<MediaEntry>()
             suspend fun walk(uri: String, path: List<String>, depth: Int) {
                 val entries = list(uri)
-                if (depth == 0) poster = poster(uri, entries)
+                if (depth == 0) {
+                    poster = poster(uri, entries)
+                    topEntries = entries
+                }
                 entries.filter { it.isVideo && !NameParser.isSample(it.name, it.size) }.forEach { video ->
                     NameParser.episode(name, path, video.name)?.let { e ->
                         episodes += Episode(e.season, e.episode, VideoFile(video.uri, uri, video.name, video.size, video.modified))
@@ -141,7 +165,7 @@ object Library {
             walk(folder, emptyList(), 0)
             if (episodes.isEmpty()) return@mapNotNull null
             val parsed = com.sine.player.subtitles.SubtitleQuery.from(name)
-            noteNfo(NameParser.key(parsed.text, parsed.year), folder, list(folder), null)
+            noteNfo(NameParser.key(parsed.text, parsed.year), folder, topEntries, null)
             Show(
                 key = NameParser.key(parsed.text, parsed.year),
                 title = parsed.text,
@@ -152,14 +176,6 @@ object Library {
                 addedAt = episodes.maxOf { it.file.modified.takeIf { m -> m > 0 } ?: 0L }.takeIf { it > 0 } ?: System.currentTimeMillis(),
             )
         }
-    }
-
-    /** The same show in two roots (e.g. two drives) becomes one. */
-    private fun mergeShows(shows: List<Show>): List<Show> = shows.groupBy { it.key }.map { (_, group) ->
-        group.first().copy(
-            episodes = group.flatMap { it.episodes }.distinctBy { "${it.season}:${it.number}" }.sortedWith(compareBy({ it.season }, { it.number })),
-            addedAt = group.maxOf { it.addedAt },
-        )
     }
 
     /**
@@ -226,30 +242,40 @@ object Library {
         if (key.isEmpty()) return@withContext
         val tmdb = Tmdb(key)
         val month = 30L * 24 * 3_600_000
-        store.movies.distinctBy { it.key }.forEach { movie ->
-            val existing = store.meta[movie.key]
-            if (!force && existing != null && existing.collectionKnown && existing.certificationKnown && existing.creditsKnown && System.currentTimeMillis() - existing.fetchedAt < month) return@forEach
-            scanning = "Getting details: ${movie.title}"
-            runCatching { tmdb.movie(movie.title, movie.year) }.getOrNull()
-                ?.let { store.putMeta(movie.key, it) }
-                ?: store.putMeta(movie.key, Meta(null, null, null, null, null, null, emptyList(), null))
+        // Offline or a wrong key: give up after a few failures in a row; the next scan tries again.
+        var failures = 0
+        fun save(title: String, lookup: Result<Meta?>) {
+            // A failed lookup says nothing about the title, so the details already saved stay.
+            lookup.onSuccess {
+                failures = 0
+                store.putMeta(title, ScanMerge.mergeMeta(store.meta[title], it))
+            }.onFailure { failures++ }
         }
-        store.shows.forEach { show ->
-            val existing = store.meta[show.key]
-            val knownSeasons = existing?.episodes?.keys?.map { it.substringBefore(':').toInt() }?.toSet().orEmpty()
-            val missingSeason = show.seasons.any { it !in knownSeasons }
-            // Details saved before air dates were kept: fetch once more so missing episodes can show.
-            val noAirDates = existing?.episodes?.isNotEmpty() == true && existing.episodes.values.none { it.aired != null }
-            // Once the known next episode has aired, look up the one after it (and its details).
-            val nextAired = existing?.nextEpisode?.let { it.airDate < com.sine.player.util.Time.today() } == true ||
-                existing?.nextEpisodeKnown == false
-            if (!force && existing != null && !missingSeason && !noAirDates && !nextAired && existing.creditsKnown && existing.certificationKnown && System.currentTimeMillis() - existing.fetchedAt < month) return@forEach
-            scanning = "Getting details: ${show.title}"
-            runCatching { tmdb.show(show.title, show.year, show.seasons) }.getOrNull()
-                ?.let { store.putMeta(show.key, it) }
-                ?: store.putMeta(show.key, Meta(null, null, null, null, null, null, emptyList(), null))
+        try {
+            store.movies.distinctBy { it.key }.forEach { movie ->
+                if (failures >= MAX_LOOKUP_FAILURES) return@forEach
+                val existing = store.meta[movie.key]
+                if (!force && existing != null && existing.collectionKnown && existing.certificationKnown && existing.creditsKnown && System.currentTimeMillis() - existing.fetchedAt < month) return@forEach
+                scanning = "Getting details: ${movie.title}"
+                save(movie.key, runCatching { tmdb.movie(movie.title, movie.year) })
+            }
+            store.shows.forEach { show ->
+                if (failures >= MAX_LOOKUP_FAILURES) return@forEach
+                val existing = store.meta[show.key]
+                val knownSeasons = existing?.episodes?.keys?.map { it.substringBefore(':').toInt() }?.toSet().orEmpty()
+                val missingSeason = show.seasons.any { it !in knownSeasons }
+                // Details saved before air dates were kept: fetch once more so missing episodes can show.
+                val noAirDates = existing?.episodes?.isNotEmpty() == true && existing.episodes.values.none { it.aired != null }
+                // Once the known next episode has aired, look up the one after it (and its details).
+                val nextAired = existing?.nextEpisode?.let { it.airDate < com.sine.player.util.Time.today() } == true ||
+                    existing?.nextEpisodeKnown == false
+                if (!force && existing != null && !missingSeason && !noAirDates && !nextAired && existing.creditsKnown && existing.certificationKnown && System.currentTimeMillis() - existing.fetchedAt < month) return@forEach
+                scanning = "Getting details: ${show.title}"
+                save(show.key, runCatching { tmdb.show(show.title, show.year, show.seasons) })
+            }
+        } finally {
+            scanning = null
         }
-        scanning = null
     }
 
     fun posterFor(key: String, local: String?): String? = store.meta[key]?.poster ?: local
@@ -258,13 +284,19 @@ object Library {
     fun nextUp(limit: Int = 20): List<NextUp> {
         val resume = SineApp.instance.resume
         return store.shows.mapNotNull { show ->
-            val records = show.episodes.mapNotNull { e -> resume.get(e.file.uri)?.let { e to it } }
-            val (lastEpisode, lastRecord) = records.maxByOrNull { it.second.updatedAt } ?: return@mapNotNull null
-            if (lastRecord.resumable) return@mapNotNull NextUp(show, lastEpisode, lastRecord, lastRecord.updatedAt)
-            val after = show.episodes.dropWhile { it != lastEpisode }.drop(1)
-            val next = after.firstOrNull { resume.get(it.file.uri)?.watched != true } ?: return@mapNotNull null
-            NextUp(show, next, null, lastRecord.updatedAt)
+            nextUpFor(show) { resume.get(it) }
         }.sortedByDescending { it.updatedAt }.take(limit)
+    }
+
+    /** Pure choice for [nextUp]: carry on with the last episode until it's watched, then the one after. */
+    fun nextUpFor(show: Show, record: (uri: String) -> PlaybackRecord?): NextUp? {
+        val records = show.episodes.mapNotNull { e -> record(e.file.uri)?.let { e to it } }
+        val (lastEpisode, lastRecord) = records.maxByOrNull { it.second.updatedAt } ?: return null
+        if (lastRecord.resumable) return NextUp(show, lastEpisode, lastRecord, lastRecord.updatedAt)
+        // Opened for a few seconds and closed: that episode is still the one to watch.
+        if (!lastRecord.watched) return NextUp(show, lastEpisode, null, lastRecord.updatedAt)
+        val next = show.episodes.dropWhile { it != lastEpisode }.drop(1).firstOrNull { record(it.file.uri)?.watched != true } ?: return null
+        return NextUp(show, next, null, lastRecord.updatedAt)
     }
 
     fun episodeTitle(show: Show, episode: Episode): String {

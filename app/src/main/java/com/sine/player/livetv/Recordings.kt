@@ -108,6 +108,7 @@ class Recordings(private val context: Context) {
     }
 
     /** Removes the entry and, for local recordings, the file. */
+    @Synchronized
     fun delete(id: String) {
         val r = get(id) ?: return
         if (r.state == RecordingState.SCHEDULED || r.state == RecordingState.RECORDING) cancel(id)
@@ -122,6 +123,13 @@ class Recordings(private val context: Context) {
         save()
     }
 
+    /** Records how a recording ended; false when it was deleted meanwhile, so it doesn't come back. */
+    @Synchronized
+    fun finish(id: String, change: (Recording) -> Recording): Boolean {
+        update(change(get(id) ?: return false))
+        return true
+    }
+
     /** After a reboot or app start: re-arm alarms, start anything that should be running, fail what was missed. */
     fun rearm() {
         val now = System.currentTimeMillis()
@@ -134,7 +142,9 @@ class Recordings(private val context: Context) {
         }
         // A recording that was running when the app died can't be resumed.
         list.filter { it.state == RecordingState.RECORDING && !RecordingService.isRunning(it.id) }.forEach {
-            update(it.copy(state = if (it.bytes > 0) RecordingState.DONE else RecordingState.FAILED, error = "Stopped early"))
+            // The size is only saved at the end, so ask the file what was recorded.
+            val bytes = it.file?.let { path -> File(path).length() } ?: 0
+            update(it.copy(state = if (bytes > 0) RecordingState.DONE else RecordingState.FAILED, bytes = bytes, error = "Stopped early"))
         }
     }
 
@@ -165,11 +175,15 @@ class Recordings(private val context: Context) {
 
     private fun load(): List<Recording> = runCatching {
         val a = JSONArray(file.readText())
-        (0 until a.length()).map { Recording.fromJson(a.getJSONObject(it)) }
+        (0 until a.length()).mapNotNull { i -> runCatching { Recording.fromJson(a.getJSONObject(i)) }.getOrNull() }
     }.getOrDefault(emptyList())
 
     private fun save() {
-        runCatching { file.writeText(JSONArray(list.map { it.toJson() }).toString()) }
+        runCatching {
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(JSONArray(list.map { it.toJson() }).toString())
+            tmp.renameTo(file)
+        }
     }
 
     companion object {
@@ -200,8 +214,20 @@ class RecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startAsForeground("Getting ready to record")
-        val id = intent?.getStringExtra(Recordings.EXTRA_ID) ?: return finishIfIdle()
+        val id = intent?.getStringExtra(Recordings.EXTRA_ID)
+        try {
+            startAsForeground("Getting ready to record")
+        } catch (e: Exception) {
+            // Android 15 refuses this right after a restart, and once a day's allowance is used up.
+            Log.w("SineRecording", "Couldn't start in the foreground", e)
+            id?.let {
+                SineApp.instance.recordings.finish(it) { r ->
+                    if (r.state == RecordingState.SCHEDULED) r.copy(state = RecordingState.FAILED, error = "Android didn't let Sine start recording") else r
+                }
+            }
+            return finishIfIdle()
+        }
+        if (id == null) return finishIfIdle()
         if (running.containsKey(id)) return START_NOT_STICKY
         val recordings = SineApp.instance.recordings
         val r = recordings.get(id)?.takeIf { it.state == RecordingState.SCHEDULED } ?: return finishIfIdle()
@@ -220,20 +246,30 @@ class RecordingService : Service() {
             val result = runCatching {
                 StreamRecorder(channel.url, target, r.endMs + Recordings.TAIL_MS) { cancel.get() }.record { bytes = it }
             }
-            val latest = recordings.get(id) ?: r
-            recordings.update(
-                result.fold(
-                    { saved -> latest.copy(state = if (latest.state == RecordingState.CANCELLED) RecordingState.CANCELLED else RecordingState.DONE, file = saved.path, bytes = bytes) },
-                    { e ->
-                        Log.w("SineRecording", "Recording failed", e)
-                        latest.copy(state = if (bytes > 0) RecordingState.DONE else RecordingState.FAILED, bytes = bytes, error = e.message)
-                    },
-                ),
-            )
+            result.exceptionOrNull()?.let { Log.w("SineRecording", "Recording failed: ${it.javaClass.simpleName}") }
+            val kept = recordings.finish(id) { latest ->
+                val state = when {
+                    latest.state == RecordingState.CANCELLED -> RecordingState.CANCELLED
+                    result.isSuccess || bytes > 0 -> RecordingState.DONE
+                    else -> RecordingState.FAILED
+                }
+                latest.copy(state = state, file = result.getOrNull()?.path ?: latest.file, bytes = bytes, error = result.exceptionOrNull()?.message)
+            }
+            if (!kept) {
+                target.delete()
+                result.getOrNull()?.delete()
+            }
             running.remove(id)
             android.os.Handler(mainLooper).post { updateNotification(); finishIfIdle() }
         }
         return START_NOT_STICKY
+    }
+
+    /** Android 15+ allows this kind of service six hours a day; wrap up what's recorded so far. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        running.values.forEach { it.set(true) }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun finishIfIdle(): Int {
@@ -246,7 +282,7 @@ class RecordingService : Service() {
 
     private fun updateNotification() {
         val titles = running.keys.mapNotNull { SineApp.instance.recordings.get(it)?.let { r -> "${r.channelName}: ${r.title}" } }
-        if (titles.isNotEmpty()) startAsForeground(titles.joinToString(", "))
+        if (titles.isNotEmpty()) runCatching { startAsForeground(titles.joinToString(", ")) }
     }
 
     private fun startAsForeground(text: String) {

@@ -186,11 +186,28 @@ private fun strings(array: JSONArray?): List<String> =
 object SubtitleArchives {
     private val subtitleExtensions = setOf("srt", "ass", "ssa", "vtt")
 
+    /** Far more than any text subtitle; a zip that unpacks to more than this isn't one. */
+    const val MAX_BYTES = 20 * 1024 * 1024
+
     fun save(bytes: ByteArray, baseName: String, query: SubtitleQuery, dir: File): File {
         dir.mkdirs()
         val (name, content) = pick(bytes, query) ?: throw IllegalStateException("The download had no subtitle file in it")
         val extension = name.substringAfterLast('.', "srt").lowercase(Locale.US)
-        return File(dir, "$baseName.$extension").apply { writeBytes(content) }
+        // Names carry ids from the subtitle site; they mustn't reach outside [dir].
+        return File(dir, "${safeName(baseName)}.$extension").apply { writeBytes(content) }
+    }
+
+    fun safeName(name: String): String = name.replace(Regex("""[^\w.\- ]"""), "_").trimStart('.').take(120).ifEmpty { "subtitle" }
+
+    private fun readCapped(input: java.io.InputStream, max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) return out.toByteArray()
+            if (out.size() + n > max) throw java.io.IOException("The subtitle archive is too big")
+            out.write(buffer, 0, n)
+        }
     }
 
     /** The subtitle inside [bytes] (zip or plain), preferring the episode asked for. */
@@ -198,11 +215,16 @@ object SubtitleArchives {
         val isZip = bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
         if (!isZip) return "subtitle.srt" to bytes
         val entries = mutableListOf<Pair<String, ByteArray>>()
+        var left = MAX_BYTES
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
-                if (!entry.isDirectory && ext in subtitleExtensions) entries += entry.name to zip.readBytes()
+                if (!entry.isDirectory && ext in subtitleExtensions) {
+                    val content = readCapped(zip, left)
+                    left -= content.size
+                    entries += entry.name to content
+                }
             }
         }
         if (entries.isEmpty()) return null

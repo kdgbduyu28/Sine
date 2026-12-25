@@ -34,6 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
@@ -173,7 +176,7 @@ private fun ChannelList(live: LiveTv, channels: List<Channel>, now: Long, play: 
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(SineColors.accent))
                             }
                         }
-                        next?.let { Text("Next ${time(it.startMs)}: ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis, color = SineColors.muted) }
+                        next?.let { Text("Next ${time(it.startMs)}: ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 },
                 trailingContent = { if (channel.id in live.favourites) Icon(Icons.Filled.Star, "Favourite", tint = SineColors.accent) },
@@ -219,7 +222,9 @@ private fun Guide(
                         listOfNotNull(channel.number, channel.name).joinToString(" ") + if (channel.catchup != null) " ↺" else "",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(160.dp).padding(end = 8.dp),
+                        modifier = Modifier.width(160.dp).padding(end = 8.dp).semantics {
+                            if (channel.catchup != null) contentDescription = "${channel.name}, catch-up available"
+                        },
                     )
                     val rowStart = if (channel.catchup != null) now - 24 * 3_600_000L else windowStart
                     val programmes = live.guide[channel.id].orEmpty().filter { it.endMs > rowStart && it.startMs < windowEnd }
@@ -229,13 +234,14 @@ private fun Guide(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (programmes.isEmpty()) {
-                            item { Cell("No guide information", (GUIDE_HOURS * 60 * DP_PER_MINUTE), live = false, past = false, recording = false, onFocus = { focused = null }, onClick = { play(channel) }) }
+                            item { Cell("No guide information", channel.name, (GUIDE_HOURS * 60 * DP_PER_MINUTE), live = false, past = false, recording = false, onFocus = { focused = null }, onClick = { play(channel) }) }
                         }
                         items(programmes, key = { it.startMs }) { p ->
                             val minutes = ((minOf(p.endMs, windowEnd) - maxOf(p.startMs, rowStart)) / 60_000).toInt().coerceIn(5, 240)
                             val past = p.endMs <= now
                             Cell(
                                 p.title,
+                                "${channel.name}, ${time(p.startMs)} to ${time(p.endMs)}",
                                 minutes * DP_PER_MINUTE,
                                 live = p.isOn(now),
                                 past = past,
@@ -283,6 +289,8 @@ private fun Guide(
 @Composable
 private fun Cell(
     title: String,
+    /** Channel and time, which sighted viewers get from the cell's place in the grid. */
+    place: String,
     widthDp: Int,
     live: Boolean,
     past: Boolean,
@@ -291,10 +299,14 @@ private fun Cell(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
+    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = Modifier.width(widthDp.dp).height(48.dp).onFocusGained(onFocus),
+        modifier = Modifier.width(widthDp.dp).height(48.dp).onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) onFocus()
+        },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = when {
@@ -305,7 +317,8 @@ private fun Cell(
             focusedContainerColor = SineColors.accent,
         ),
     ) {
-        Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val status = listOfNotNull("on now".takeIf { live }, "finished".takeIf { past }, "set to record".takeIf { recording })
+        Row(Modifier.clearAndSetSemantics { contentDescription = (listOf(title, place) + status).joinToString(", ") }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (recording) Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(androidx.compose.ui.graphics.Color(0xFFE5484D)))
             if (recording) Box(Modifier.width(6.dp))
             Text(
@@ -313,12 +326,10 @@ private fun Cell(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (past) SineColors.muted else androidx.compose.ui.graphics.Color.Unspecified,
+                color = if (past && !focused) SineColors.muted else androidx.compose.ui.graphics.Color.Unspecified,
             )
         }
     }
 }
-
-private fun Modifier.onFocusGained(action: () -> Unit) = onFocusChanged { if (it.isFocused) action() }
 
 private fun time(ms: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ms))

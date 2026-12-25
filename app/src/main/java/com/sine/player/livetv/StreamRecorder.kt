@@ -2,6 +2,7 @@ package com.sine.player.livetv
 
 import com.sine.player.net.HostHeaders
 import com.sine.player.net.Net
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -47,6 +48,7 @@ class StreamRecorder(private val url: String, private val file: File, private va
         // Reconnect a few times if the stream drops before the end.
         while (System.currentTimeMillis() < untilMs && !cancelled()) {
             try {
+                val before = written
                 Net.execute(request(url)).use { response ->
                     val input = response.body?.byteStream() ?: throw IOException("Empty stream")
                     val buffer = ByteArray(188 * 1024)
@@ -58,8 +60,12 @@ class StreamRecorder(private val url: String, private val file: File, private va
                         progress(written)
                     }
                 }
+                // A server that hangs up straight away counts as a failure, or this would hammer it until the end time.
+                if (written == before) throw IOException("The stream has no data")
                 failures = 0
+                if (System.currentTimeMillis() < untilMs && !cancelled()) Thread.sleep(500)
             } catch (e: IOException) {
+                if (cancelled()) return
                 if (++failures > 5) throw e
                 Thread.sleep(2_000)
             }
@@ -73,6 +79,7 @@ class StreamRecorder(private val url: String, private val file: File, private va
         var initWritten = false
         var written = 0L
         var failures = 0
+        var segmentFailures = 0
         while (System.currentTimeMillis() < untilMs && !cancelled()) {
             val playlist = parseMedia(text, mediaUrl)
             if (playlist.encrypted) throw IOException("This channel is encrypted (AES); it can't be recorded")
@@ -84,7 +91,13 @@ class StreamRecorder(private val url: String, private val file: File, private va
             for ((sequence, segment) in playlist.segments) {
                 if (!seen.add(sequence)) continue
                 if (System.currentTimeMillis() >= untilMs || cancelled()) break
-                Net.execute(request(segment)).use { r -> r.body?.byteStream()?.copyTo(out)?.let { written += it } }
+                // One missing segment is a short glitch in the file, not the end of the recording.
+                try {
+                    Net.execute(request(segment)).use { r -> r.body?.byteStream()?.copyTo(out)?.let { written += it } }
+                    segmentFailures = 0
+                } catch (e: IOException) {
+                    if (++segmentFailures > 5) throw e
+                }
                 progress(written)
             }
             while (seen.size > 2000) seen.remove(seen.first())
@@ -145,7 +158,9 @@ class StreamRecorder(private val url: String, private val file: File, private va
             return MediaPlaylist(segments, init, target, ended, encrypted)
         }
 
-        fun resolve(base: String, uri: String): String = if (uri.startsWith("http://") || uri.startsWith("https://")) uri else URI(base).resolve(uri).toString()
+        fun resolve(base: String, uri: String): String = if (uri.startsWith("http://") || uri.startsWith("https://")) uri
+        // OkHttp copes with spaces and other characters providers leave unescaped; java.net.URI throws.
+        else base.toHttpUrlOrNull()?.resolve(uri)?.toString() ?: URI(base).resolve(uri).toString()
 
         /** "Channel - Title - 2026-10-20 18.30.ts", without characters file systems reject. */
         fun fileName(channel: String, title: String, startMs: Long, extension: String): String {

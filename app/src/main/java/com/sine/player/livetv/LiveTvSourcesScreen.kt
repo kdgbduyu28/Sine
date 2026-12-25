@@ -108,7 +108,7 @@ fun LiveTvSourcesScreen() {
                         message = "Looking for tuners…"
                         scope.launch {
                             val result = withContext(Dispatchers.IO) { runCatching { HdHomeRun.discover() } }
-                            found = result.getOrDefault(emptyList())
+                            found = result.getOrDefault(emptyList()).distinctBy { it.id }
                             message = result.fold({ if (it.isEmpty()) "No tuners found. Enter its IP address instead." else "Found ${it.size}" }, { "Couldn't search: ${it.message}" })
                         }
                     }) { Text("Find tuners") }

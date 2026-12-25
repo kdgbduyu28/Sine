@@ -63,9 +63,17 @@ fun Avatar(profile: Profile, size: Int) {
  * grown-up one while a parent PIN exists.
  */
 @Composable
-fun rememberProfileSwitcher(onSwitched: () -> Unit): (Profile) -> Unit {
+fun rememberProfileSwitcher(onCancelled: () -> Unit = {}, onSwitched: () -> Unit): (Profile) -> Unit {
     val profiles = SineApp.instance.profiles
     var asking by remember { mutableStateOf<Profile?>(null) }
+    var cancelled by remember { mutableStateOf(false) }
+    // Once the PIN dialog is gone, so the page can take focus back.
+    LaunchedEffect(cancelled) {
+        if (cancelled) {
+            cancelled = false
+            onCancelled()
+        }
+    }
     asking?.let { target ->
         val leavingKids = profiles.active.kids && !target.kids
         PinDialog(
@@ -81,7 +89,10 @@ fun rememberProfileSwitcher(onSwitched: () -> Unit): (Profile) -> Unit {
                 }
                 ok
             },
-            onDismiss = { asking = null },
+            onDismiss = {
+                asking = null
+                cancelled = true
+            },
         )
     }
     return { target ->
@@ -102,7 +113,7 @@ fun ProfilePickerScreen(onDone: () -> Unit) {
     val profiles = SineApp.instance.profiles
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val switchTo = rememberProfileSwitcher(onDone)
+    val switchTo = rememberProfileSwitcher(onCancelled = { runCatching { focus.requestFocus() } }, onSwitched = onDone)
     Box(Modifier.fillMaxSize().background(SineColors.background), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Who's watching?", style = MaterialTheme.typography.displaySmall, color = SineColors.text)
@@ -121,8 +132,8 @@ fun ProfilePickerScreen(onDone: () -> Unit) {
                             Spacer(Modifier.height(12.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(profile.name, style = MaterialTheme.typography.titleLarge, color = SineColors.text, textAlign = TextAlign.Center)
-                                if (profile.locked) Icon(Icons.Filled.Lock, null, tint = SineColors.muted, modifier = Modifier.padding(start = 6.dp).size(18.dp))
-                                if (profile.kids) Icon(Icons.Filled.ChildCare, null, tint = SineColors.accent, modifier = Modifier.padding(start = 6.dp).size(18.dp))
+                                if (profile.locked) Icon(Icons.Filled.Lock, "Needs a PIN", tint = SineColors.muted, modifier = Modifier.padding(start = 6.dp).size(18.dp))
+                                if (profile.kids) Icon(Icons.Filled.ChildCare, "Kids profile", tint = SineColors.accent, modifier = Modifier.padding(start = 6.dp).size(18.dp))
                             }
                         }
                     }
@@ -191,6 +202,16 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
+    val pinFocus = remember { FocusRequester() }
+    var askedPin by remember { mutableStateOf(false) }
+    LaunchedEffect(settingPin) {
+        if (settingPin) askedPin = true
+        else if (askedPin) {
+            askedPin = false
+            runCatching { pinFocus.requestFocus() }
+        }
+    }
+
     fun <T> cycle(values: List<T>, current: T): T = values[(values.indexOf(current) + 1) % values.size]
     val limits = listOf(0, 30, 60, 90, 120, 180, 240)
     val bedtimes = listOf<Int?>(null, 19, 20, 21, 22, 23)
@@ -215,6 +236,7 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
                         "Locks this profile. A grown-up's PIN also unlocks kids' time limits.",
                         if (profile.locked) "Set" else "None",
                         { if (profile.locked) profile = profiles.setPin(profile, null) else settingPin = true },
+                        Modifier.focusRequester(pinFocus),
                     )
                 }
                 item {

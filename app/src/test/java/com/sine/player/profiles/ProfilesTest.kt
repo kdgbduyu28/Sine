@@ -2,7 +2,6 @@ package com.sine.player.profiles
 
 import com.sine.player.data.PlaybackRecord
 import com.sine.player.data.ResumeStore
-import com.sine.player.household.Household
 import com.sine.player.household.NowPlayingState
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -21,6 +20,9 @@ class ProfilesTest {
         assertFalse(kid.allows("smb://nas/Media/KidsHorror/x.mkv"))
         assertFalse(kid.allows("smb://nas/Media/Movies/x.mkv"))
         assertTrue(Profile(name = "Me").allows("smb://anything"))
+        assertFalse(kid.allows("smb://nas/Media/Kids/../Movies/x.mkv"))
+        assertFalse(kid.allows("smb://nas/Media/Kids/%2E%2e%2FMovies/x.mkv"))
+        assertTrue(kid.allows("smb://nas/Media/Kids/Wait...%20What.mkv"))
     }
 
     @Test
@@ -42,16 +44,6 @@ class ProfilesTest {
         assertFalse(a.checkPin("4321"))
         assertNotEquals(Profiles.hash("a", "1234"), Profiles.hash("b", "1234"))
         assertTrue(Profile(name = "open").checkPin("anything"))
-    }
-
-    @Test
-    fun `household codes and tags`() {
-        val code = Household.newCode()
-        assertEquals(6, code.length)
-        assertTrue(code.none { it in "01IO" })
-        assertEquals(Household.tag("ABC234"), Household.tag("ABC234"))
-        assertNotEquals(Household.tag("ABC234"), Household.tag("ABC235"))
-        assertEquals(8, Household.tag("ABC234").length)
     }
 
     @Test

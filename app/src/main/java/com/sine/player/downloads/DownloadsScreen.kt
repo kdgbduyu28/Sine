@@ -55,6 +55,15 @@ fun DownloadsScreen(onPlay: (uri: String, title: String?, folder: String?) -> Un
     val focus = remember { FocusRequester() }
     var menuFor by remember { mutableStateOf<Download?>(null) }
     val settings = SineApp.instance.settings
+    // Back to the row whose menu was open, or to the top when that download is gone.
+    var returnTo by remember { mutableStateOf<String?>(null) }
+    val rowFocus = remember { FocusRequester() }
+    LaunchedEffect(menuFor) {
+        val id = returnTo
+        if (menuFor != null || id == null) return@LaunchedEffect
+        runCatching { (if (store.contains(id)) rowFocus else focus).requestFocus() }
+        returnTo = null
+    }
     LaunchedEffect(Unit) {
         Downloads.cleanup()
         runCatching { focus.requestFocus() }
@@ -89,8 +98,12 @@ fun DownloadsScreen(onPlay: (uri: String, title: String?, folder: String?) -> Un
                                 DownloadStatus.PAUSED, DownloadStatus.FAILED -> Downloads.resume(context, d.id)
                             }
                         },
-                        onLongClick = { menuFor = d },
-                        modifier = if (active == 0 && d == items.first()) Modifier.focusRequester(focus) else Modifier,
+                        onLongClick = {
+                            menuFor = d
+                            returnTo = d.sourceUri
+                        },
+                        modifier = (if (active == 0 && d == items.first()) Modifier.focusRequester(focus) else Modifier)
+                            .then(if (d.sourceUri == returnTo) Modifier.focusRequester(rowFocus) else Modifier),
                         leadingContent = {
                             Icon(
                                 when (d.status) {
@@ -115,7 +128,7 @@ fun DownloadsScreen(onPlay: (uri: String, title: String?, folder: String?) -> Un
                                 }
                             }
                         },
-                        trailingContent = { Text(MediaFiles.formatSize(if (d.totalBytes > 0) d.totalBytes else d.downloadedBytes), color = SineColors.muted) },
+                        trailingContent = { Text(MediaFiles.formatSize(if (d.totalBytes > 0) d.totalBytes else d.downloadedBytes)) },
                     )
                 }
             }

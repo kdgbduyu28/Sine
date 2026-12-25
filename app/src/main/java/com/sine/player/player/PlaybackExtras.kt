@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.sine.player.ui.announced
 import com.sine.player.ui.theme.SineColors
 import com.sine.player.util.Time
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +141,7 @@ internal fun SkipButton(session: PlayerSession, modifier: Modifier) {
         style = MaterialTheme.typography.titleMedium,
         color = Color(0xFF1A1405),
         modifier = modifier
+            .announced()
             .padding(end = 56.dp, bottom = 64.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(SineColors.accent)
@@ -273,7 +275,7 @@ internal fun StillWatching(session: PlayerSession, modifier: Modifier) {
             .background(Color(0xF21A181D))
             .padding(horizontal = 40.dp, vertical = 28.dp),
     ) {
-        Text("Still watching?", style = MaterialTheme.typography.headlineSmall, color = SineColors.text)
+        Text("Still watching?", style = MaterialTheme.typography.headlineSmall, color = SineColors.text, modifier = Modifier.announced())
         Text(
             session.current?.title?.let { "Paused before $it" } ?: "Paused",
             style = MaterialTheme.typography.bodyLarge,

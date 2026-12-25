@@ -134,8 +134,12 @@ class LibraryStore(private val file: File) {
     @Synchronized
     fun removeRoot(uri: String) {
         roots = roots.filter { it.uri != uri }
-        movies = movies.filter { !it.file.uri.startsWith(uri) }
-        shows = shows.filter { !it.folder.startsWith(uri) }
+        // A folder inside (or around) this one may still be in the library on its own.
+        fun gone(folder: String) = ScanMerge.isUnder(folder, uri) && roots.none { ScanMerge.isUnder(folder, it.uri) }
+        movies = movies.filter { !gone(it.file.folder) }
+        shows = shows.mapNotNull { show ->
+            show.copy(episodes = show.episodes.filter { !gone(it.file.folder) }).takeIf { it.episodes.isNotEmpty() }
+        }
         save()
     }
 
@@ -189,7 +193,8 @@ class LibraryStore(private val file: File) {
     private fun load() {
         val o = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return
         roots = o.optJSONArray("roots").objects().mapNotNull { r ->
-            LibraryKind.entries.firstOrNull { it.name == r.optString("kind") }?.let { LibraryRoot(r.getString("uri"), it) }
+            val uri = r.optString("uri").ifEmpty { return@mapNotNull null }
+            LibraryKind.entries.firstOrNull { it.name == r.optString("kind") }?.let { LibraryRoot(uri, it) }
         }
         movies = o.optJSONArray("movies").objects().mapNotNull { runCatching { decodeMovie(it) }.getOrNull() }
         shows = o.optJSONArray("shows").objects().mapNotNull { runCatching { decodeShow(it) }.getOrNull() }

@@ -3,6 +3,7 @@ package com.sine.player.livetv
 import com.sine.player.net.Net
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * SiliconDust HDHomeRun network tuners: found through SiliconDust's discovery service (devices
@@ -40,12 +41,19 @@ object HdHomeRun {
         return parseLineup(lineup, sourceId)
     }
 
-    fun parseLineup(lineup: JSONArray, sourceId: String): List<Channel> = (0 until lineup.length()).mapNotNull { i ->
-        val o = lineup.getJSONObject(i)
-        if (o.optInt("DRM") == 1) return@mapNotNull null
-        val number = o.optString("GuideNumber").ifEmpty { return@mapNotNull null }
-        Channel(
-            id = "$sourceId:$number",
+    fun parseLineup(lineup: JSONArray, sourceId: String): List<Channel> {
+        val ids = mutableMapOf<String, Int>()
+        return (0 until lineup.length()).mapNotNull { i -> channel(lineup.getJSONObject(i), sourceId, ids) }
+    }
+
+    private fun channel(o: JSONObject, sourceId: String, ids: MutableMap<String, Int>): Channel? {
+        if (o.optInt("DRM") == 1) return null
+        val number = o.optString("GuideNumber").ifEmpty { return null }
+        // Two transmitters can both be on 5.1; lists need every channel to have its own id.
+        val count = (ids[number] ?: 0) + 1
+        ids[number] = count
+        return Channel(
+            id = if (count == 1) "$sourceId:$number" else "$sourceId:$number#$count",
             name = o.optString("GuideName").ifEmpty { number },
             number = number,
             group = if (o.optInt("HD") == 1) "HD" else null,

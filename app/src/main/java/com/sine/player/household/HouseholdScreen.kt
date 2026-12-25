@@ -51,6 +51,14 @@ fun HouseholdScreen() {
     var menuFor by remember { mutableStateOf<Peer?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Back to the TV whose menu was open.
+    var returnTo by remember { mutableStateOf<String?>(null) }
+    val peerFocus = remember { FocusRequester() }
+    LaunchedEffect(menuFor) {
+        if (menuFor != null || returnTo == null) return@LaunchedEffect
+        runCatching { (if (household.peers.any { it.id == returnTo }) peerFocus else focus).requestFocus() }
+        returnTo = null
+    }
     LaunchedEffect(toast) {
         if (toast != null) {
             delay(3_500)
@@ -75,7 +83,7 @@ fun HouseholdScreen() {
                 }
                 if (settings.householdEnabled) {
                     item {
-                        SettingRow("Household code", "Enter this on your other TVs (Join a household below)", settings.householdCode(), {})
+                        SettingRow("Household code", "Enter this on your other TVs (Join a household below)", HouseholdKey.pretty(settings.householdCode()), {})
                     }
                     item { TvTextField("This TV's name", name, { name = it }, Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
                     item {
@@ -88,7 +96,7 @@ fun HouseholdScreen() {
                     item { SectionTitle("Join a household") }
                     item { TvTextField("Code from your other TV", joinCode, { joinCode = it.uppercase() }, Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
                     item {
-                        Button(enabled = joinCode.trim().length == 6, onClick = {
+                        Button(enabled = HouseholdKey.clean(joinCode).length == HouseholdKey.CODE_LENGTH, onClick = {
                             settings.setHouseholdCode(joinCode)
                             household.restart()
                             toast = "Joined. Other TVs appear below in a few seconds."
@@ -102,7 +110,11 @@ fun HouseholdScreen() {
                         item {
                             ListItem(
                                 selected = false,
-                                onClick = { menuFor = peer },
+                                onClick = {
+                                    menuFor = peer
+                                    returnTo = peer.id
+                                },
+                                modifier = if (peer.id == returnTo) Modifier.focusRequester(peerFocus) else Modifier,
                                 leadingContent = { Icon(Icons.Filled.Tv, null, tint = SineColors.accent) },
                                 headlineContent = { Text(peer.name) },
                                 supportingContent = { Text("${peer.host} · OK for options") },

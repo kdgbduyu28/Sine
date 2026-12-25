@@ -23,7 +23,7 @@ object Backup {
     private fun prefsNames(context: Context): List<String> {
         val dir = File(context.applicationInfo.dataDir, "shared_prefs")
         val all = dir.listFiles()?.map { it.nameWithoutExtension }.orEmpty()
-        val fixed = listOf("settings", "smb_servers", "remote_servers", "profiles", "key_map", "file_memory", "intro_memory", "auto_downloads")
+        val fixed = listOf("settings", "smb_servers", "remote_servers", "profiles", "key_map", "file_memory", "intro_memory", "auto_downloads", "live_tv", "my_list", "profile_settings")
         return fixed + all.filter { it == "resume" || it.startsWith("resume_") }
     }
 
@@ -75,20 +75,18 @@ object Backup {
     /** Replaces this TV's preferences with the backup's, then restarts Sine. */
     fun restore(context: Context, file: File) {
         val root = JSONObject(file.readText())
-        val prefs = root.getJSONObject("prefs")
-        prefs.keys().forEach { name ->
-            val values = prefs.getJSONObject(name)
+        // Read all of it before changing anything, so a damaged file leaves this TV as it was.
+        parse(root).forEach { (name, values) ->
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit(commit = true) {
                 clear()
-                values.keys().forEach { key ->
-                    val entry = values.getJSONObject(key)
-                    when (entry.getString("t")) {
-                        "b" -> putBoolean(key, entry.getBoolean("v"))
-                        "i" -> putInt(key, entry.getInt("v"))
-                        "l" -> putLong(key, entry.getLong("v"))
-                        "f" -> putFloat(key, entry.getDouble("v").toFloat())
-                        "s" -> putString(key, entry.getString("v"))
-                        "ss" -> putStringSet(key, entry.getJSONArray("v").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() })
+                values.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> putBoolean(key, value)
+                        is Int -> putInt(key, value)
+                        is Long -> putLong(key, value)
+                        is Float -> putFloat(key, value)
+                        is String -> putString(key, value)
+                        is Set<*> -> putStringSet(key, value.map { it.toString() }.toSet())
                     }
                 }
             }
@@ -97,6 +95,28 @@ object Backup {
             File(context.filesDir, "library.json").writeText(JSONObject().put("roots", roots).toString())
         }
         restart(context)
+    }
+
+    /** The backup's preference files with their typed values; throws when any of it is unreadable. */
+    fun parse(root: JSONObject): Map<String, Map<String, Any>> {
+        val prefs = root.getJSONObject("prefs")
+        return prefs.keys().asSequence().associateWith { name ->
+            require(name.matches(Regex("[A-Za-z0-9_-]+"))) { "Not a Sine backup" }
+            val values = prefs.getJSONObject(name)
+            values.keys().asSequence().mapNotNull { key ->
+                val entry = values.getJSONObject(key)
+                val value: Any? = when (entry.getString("t")) {
+                    "b" -> entry.getBoolean("v")
+                    "i" -> entry.getInt("v")
+                    "l" -> entry.getLong("v")
+                    "f" -> entry.getDouble("v").toFloat()
+                    "s" -> entry.getString("v")
+                    "ss" -> entry.getJSONArray("v").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+                    else -> null
+                }
+                value?.let { key to it }
+            }.toMap()
+        }
     }
 
     private fun restart(context: Context) {

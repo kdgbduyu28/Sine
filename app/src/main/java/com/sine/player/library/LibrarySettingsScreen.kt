@@ -68,7 +68,8 @@ fun LibrarySettingsScreen() {
             LazyColumn(Modifier.width(880.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 item {
                     SettingRow("Scan now", "Finds new and removed videos in every library folder", if (Library.scanning != null) "Scanning…" else "Scan", {
-                        scope.launch { Library.scan() }
+                        // Keeps going when you leave this screen.
+                        app.scope.launch { runCatching { Library.scan() } }
                     }, Modifier.focusRequester(focus))
                 }
                 item { SectionTitle("Folders") }
@@ -100,7 +101,7 @@ fun LibrarySettingsScreen() {
                     Button(onClick = {
                         s.tmdbApiKey = tmdbKey.trim()
                         toast = "Saved. Getting details…"
-                        scope.launch { Library.fetchMetadata(force = true) }
+                        app.scope.launch { runCatching { Library.fetchMetadata(force = true) } }
                     }, modifier = Modifier.padding(start = 12.dp)) { Text("Save and fetch details") }
                 }
                 item {

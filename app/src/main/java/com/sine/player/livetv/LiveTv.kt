@@ -114,17 +114,26 @@ class LiveTv(private val context: Context) {
         val allChannels = mutableListOf<Channel>()
         val allGuide = mutableMapOf<String, MutableList<Programme>>()
         val errors = mutableListOf<String>()
+        // A guide that can't be fetched right now: what was already known still holds.
+        fun keepGuide(of: List<Channel>) = of.forEach { c ->
+            guide[c.id]?.filter { it.endMs > from }?.takeIf { it.isNotEmpty() }?.let { allGuide.getOrPut(c.id) { mutableListOf() } += it }
+        }
         for (source in sources) {
             runCatching {
                 when (source.kind) {
                     SourceKind.M3U -> {
                         val playlist = M3u.parse(readText(source.address), source.id)
+                        if (playlist.channels.isEmpty()) error("no channels in this playlist")
                         allChannels += playlist.channels
                         (source.guideUrl ?: playlist.guideUrl)?.let { url ->
                             runCatching {
                                 val parsed = open(url).use { Xmltv.parse(it, from, to) }
                                 matchGuide(playlist.channels, parsed).forEach { (id, list) -> allGuide.getOrPut(id) { mutableListOf() } += list }
-                            }.onFailure { errors += "${source.name} guide: ${it.message}" }
+                                if (!parsed.complete) error("the guide file is incomplete")
+                            }.onFailure {
+                                errors += "${source.name} guide: ${it.message}"
+                                keepGuide(playlist.channels)
+                            }
                         }
                     }
                     SourceKind.MEDIA_SERVER -> {
@@ -137,7 +146,10 @@ class LiveTv(private val context: Context) {
                                 // Plex guide entries name the channel by identifier (or number): match on guideId.
                                 val byGuide = plex.guide(from, to).groupBy { it.channel }
                                 list.forEach { c -> byGuide[c.guideId]?.let { allGuide.getOrPut(c.id) { mutableListOf() } += it } }
-                            }.onFailure { errors += "${source.name} guide: ${it.message}" }
+                            }.onFailure {
+                                errors += "${source.name} guide: ${it.message}"
+                                keepGuide(list)
+                            }
                             allChannels += list
                         } else {
                             val client = com.sine.player.mediaserver.JellyfinClient(server, deviceId)
@@ -146,7 +158,10 @@ class LiveTv(private val context: Context) {
                                 client.livePrograms(from, to).groupBy { it.channel }.forEach { (channelId, p) ->
                                     allGuide.getOrPut("${source.id}:$channelId") { mutableListOf() } += p
                                 }
-                            }.onFailure { errors += "${source.name} guide: ${it.message}" }
+                            }.onFailure {
+                                errors += "${source.name} guide: ${it.message}"
+                                keepGuide(list)
+                            }
                             allChannels += list
                         }
                     }
@@ -159,16 +174,23 @@ class LiveTv(private val context: Context) {
                             programmes.filter { it.endMs > from && it.startMs < to }.groupBy { it.channel }.forEach { (number, p) ->
                                 allGuide.getOrPut("${source.id}:$number") { mutableListOf() } += p
                             }
-                        }.onFailure { errors += "${source.name} guide: ${it.message}" }
+                        }.onFailure {
+                            errors += "${source.name} guide: ${it.message}"
+                            keepGuide(list)
+                        }
                         allChannels += list
                     }
                 }
             }.onFailure {
                 errors += "${source.name}: ${it.message}"
-                allChannels += channels.filter { c -> c.sourceId == source.id }
+                val known = channels.filter { c -> c.sourceId == source.id }
+                allChannels += known
+                keepGuide(known)
             }
         }
-        channels = allChannels
+        // A source removed while this ran stays removed.
+        val current = sources.map { it.id }.toSet()
+        channels = allChannels.filter { it.sourceId in current }.distinctBy { it.id }
         registerHeaders()
         guide = allGuide.mapValues { (_, list) -> list.sortedBy { it.startMs }.distinctBy { it.startMs } }
         refreshedAt = now
@@ -209,7 +231,7 @@ class LiveTv(private val context: Context) {
 
     private fun loadSources(): List<LiveSource> = runCatching {
         val array = JSONArray(prefs.getString("sources", "[]"))
-        (0 until array.length()).map { LiveSource.fromJson(array.getJSONObject(it)) }
+        (0 until array.length()).mapNotNull { i -> runCatching { LiveSource.fromJson(array.getJSONObject(i)) }.getOrNull() }
     }.getOrDefault(emptyList())
 
     private fun saveSources() = prefs.edit { putString("sources", JSONArray(sources.map { it.toJson() }).toString()) }
@@ -229,7 +251,11 @@ class LiveTv(private val context: Context) {
             }))
         }
         root.put("guide", g)
-        runCatching { cache.writeText(root.toString()) }
+        runCatching {
+            val tmp = File(cache.path + ".tmp")
+            tmp.writeText(root.toString())
+            tmp.renameTo(cache)
+        }
     }
 
     private fun readCache() {

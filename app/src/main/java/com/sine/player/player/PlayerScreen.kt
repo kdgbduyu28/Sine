@@ -76,6 +76,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +102,9 @@ import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 import com.sine.player.data.AppSettings
 import com.sine.player.data.AspectMode
+import com.sine.player.ui.announced
+import com.sine.player.ui.dialogFocus
+import com.sine.player.ui.screenReaderOn
 import com.sine.player.ui.theme.SineColors
 import com.sine.player.util.Time
 import kotlinx.coroutines.delay
@@ -140,6 +148,9 @@ fun PlayerScreen(session: PlayerSession, onExit: () -> Unit) {
             return true
         }
         session.noteUserInput()
+
+        // The "Time to stop" dialog and its PIN pad need the arrows, OK and number keys themselves.
+        if (session.blocked != null) return false
 
         // "Still watching?" takes every key: OK carries on, Back leaves.
         if (session.stillWatchingPrompt) {
@@ -235,6 +246,7 @@ fun PlayerScreen(session: PlayerSession, onExit: () -> Unit) {
     var backArmedAt by remember { mutableLongStateOf(0L) }
     BackHandler {
         when {
+            session.blocked != null -> onExit()
             panel != null -> panel = null
             overlay && session.error == null -> overlay = false
             // While playing, a single stray Back doesn't end the film.
@@ -247,13 +259,13 @@ fun PlayerScreen(session: PlayerSession, onExit: () -> Unit) {
     }
 
     // Focus follows what's on screen: the root catches keys while the video is bare.
-    LaunchedEffect(overlay, panel, session.resumePrompt, session.error) {
-        if (panel == null && session.resumePrompt == null && session.error == null) {
+    LaunchedEffect(overlay, panel, session.resumePrompt, session.error, session.blocked) {
+        if (panel == null && session.resumePrompt == null && session.error == null && session.blocked == null) {
             runCatching { if (overlay) playFocus.requestFocus() else rootFocus.requestFocus() }
         }
     }
     LaunchedEffect(overlay, panel, lastInput, session.isPlaying) {
-        if (overlay && panel == null && session.isPlaying) {
+        if (overlay && panel == null && session.isPlaying && !screenshotContext.screenReaderOn()) {
             delay(5_000)
             overlay = false
         }
@@ -352,6 +364,7 @@ fun PlayerScreen(session: PlayerSession, onExit: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .announced()
                     .padding(top = 32.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color.Black.copy(alpha = 0.75f))
@@ -571,6 +584,8 @@ private fun ControlButton(
             color = if (focused) SineColors.text else Color.Transparent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            // The button already says it.
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
@@ -582,8 +597,18 @@ private fun SeekBar(session: PlayerSession, stepMs: Long) {
     val duration = session.durationMs.coerceAtLeast(1)
     val position = (session.seekTargetMs ?: session.positionMs).toFloat() / duration
     val buffered = session.bufferedMs.toFloat() / duration
+    // In whole minutes: TalkBack reads every change while this is focused.
+    val minute = (session.seekTargetMs ?: session.positionMs) / 60_000
     Box(
         Modifier
+            .semantics {
+                contentDescription = "Position"
+                stateDescription = "$minute of ${session.durationMs.coerceAtLeast(0) / 60_000} minutes"
+                setProgress { fraction ->
+                    session.seekTo((fraction.coerceIn(0f, 1f) * duration).toLong())
+                    true
+                }
+            }
             .fillMaxWidth()
             .height(28.dp)
             .onFocusChanged { focused = it.isFocused }
@@ -647,7 +672,7 @@ private fun SeekPreview(session: PlayerSession, modifier: Modifier) {
 private fun Spinner(modifier: Modifier) {
     val transition = rememberInfiniteTransition(label = "spinner")
     val angle by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "angle")
-    Canvas(modifier.size(56.dp)) {
+    Canvas(modifier.size(56.dp).announced().semantics { contentDescription = "Loading" }) {
         drawArc(SineColors.accent, startAngle = angle, sweepAngle = 270f, useCenter = false, style = Stroke(width = 6.dp.toPx()))
     }
 }
@@ -656,7 +681,7 @@ private fun Spinner(modifier: Modifier) {
 private fun ResumeDialog(prompt: ResumePrompt, onAnswer: (Boolean) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    DialogBox {
+    DialogBox("Continue watching?") {
         Text("Continue watching?", style = MaterialTheme.typography.headlineSmall, color = SineColors.text)
         Spacer(Modifier.height(8.dp))
         Text(
@@ -678,7 +703,7 @@ private fun ResumeDialog(prompt: ResumePrompt, onAnswer: (Boolean) -> Unit) {
 private fun ErrorDialog(message: String, onClose: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    DialogBox {
+    DialogBox("Can't play this file") {
         Text("Can't play this file", style = MaterialTheme.typography.headlineSmall, color = SineColors.text)
         Spacer(Modifier.height(8.dp))
         Text(message, style = MaterialTheme.typography.bodyLarge, color = SineColors.muted)
@@ -693,8 +718,8 @@ private fun KidsBlockDialog(session: PlayerSession, reason: String, onExit: () -
     val profiles = com.sine.player.SineApp.instance.profiles
     val focus = remember { FocusRequester() }
     var askPin by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    DialogBox {
+    LaunchedEffect(askPin) { if (!askPin) runCatching { focus.requestFocus() } }
+    DialogBox("Time to stop") {
         Text("Time to stop", style = MaterialTheme.typography.headlineSmall, color = SineColors.text)
         Spacer(Modifier.height(8.dp))
         Text(reason, style = MaterialTheme.typography.bodyLarge, color = SineColors.muted)
@@ -718,14 +743,15 @@ private fun KidsBlockDialog(session: PlayerSession, reason: String, onExit: () -
 }
 
 @Composable
-private fun DialogBox(content: @Composable () -> Unit) {
+private fun DialogBox(title: String, content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .width(620.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(SineColors.surface)
-                .padding(32.dp),
+                .padding(32.dp)
+                .dialogFocus(title),
         ) { content() }
     }
 }

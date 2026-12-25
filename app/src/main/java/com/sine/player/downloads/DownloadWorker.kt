@@ -17,9 +17,11 @@ import com.sine.player.R
 import com.sine.player.SineApp
 import com.sine.player.data.DownloadWhen
 import com.sine.player.player.SchemeDataSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Calendar
 
@@ -34,6 +36,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ignoreWindow = inputData.getBoolean(KEY_IGNORE_WINDOW, false)
         val overnight = SineApp.instance.settings.downloadWhen == DownloadWhen.OVERNIGHT
+        store.requeueInterrupted()
         runCatching { setForeground(foregroundInfo("Preparing downloads", 0)) }
         while (!isStopped) {
             if (overnight && !ignoreWindow && !Schedule.inWindow(Calendar.getInstance())) {
@@ -91,6 +94,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
             }
             source.close()
+            // Some servers just stop sending. The .part file stays, so trying again continues from here.
+            if (remaining != C.LENGTH_UNSET.toLong() && written < total) throw IOException("The connection ended before the whole file arrived")
             val target = File(download.localPath)
             target.delete()
             if (!part.renameTo(target)) throw IllegalStateException("Couldn't move the finished file into place")
@@ -101,6 +106,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         } catch (e: Exception) {
             store.setSpeed(download.id, null)
+            // Stopped rather than failed: the next run picks it up again.
+            if (e is CancellationException || isStopped) return
             store.update(download.id) { it.copy(status = DownloadStatus.FAILED, error = e.message ?: e.javaClass.simpleName) }
         } finally {
             runCatching { source.close() }
