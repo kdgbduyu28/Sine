@@ -81,7 +81,7 @@ object SubtitleExtractor {
                     if (!extractor.advance()) break
                 }
                 val dir = SubtitleCache.dirFor(context, videoUri)
-                val base = MediaFiles.baseName(Uri.decode(Uri.parse(videoUri).lastPathSegment ?: "video"))
+                val base = MediaFiles.baseName(Uri.decode(Uri.parse(videoUri).lastPathSegment ?: "video").replace('/', '_'))
                 tracks.filter { it.count > 0 }.mapIndexed { n, t ->
                     val name = listOfNotNull(base, t.language, "embedded${n + 1}", t.kind.extension).joinToString(".")
                     val file = File(dir, name).apply { writeBytes(t.out.toByteArray()) }

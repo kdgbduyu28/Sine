@@ -364,7 +364,7 @@ fun MovieDetailScreen(
     val resume = SineApp.instance.resume
     resume.version.intValue
     // The same movie can be in the library more than once (4K remux and 1080p, two cuts…).
-    val versions = store.movies.filter { it.key == key }.distinctBy { it.file.uri }
+    val versions = store.movies.filter { it.key == key && SineApp.instance.profiles.active.allows(it.file.uri) }.distinctBy { it.file.uri }
     if (versions.isEmpty()) {
         Message("Not in the library", "Rescan the library from Settings → Library.")
         return
@@ -437,7 +437,7 @@ fun ShowDetailScreen(
     onPlay: (uri: String, title: String?, folder: String?, positionMs: Long?) -> Unit,
 ) {
     val store = Library.store
-    val show = store.show(key) ?: run {
+    val show = store.show(key)?.takeIf { SineApp.instance.profiles.active.allows(it.folder) } ?: run {
         Message("Not in the library", "Rescan the library from Settings → Library.")
         return
     }

@@ -51,6 +51,15 @@ class ChaptersTest {
     }
 
     @Test
+    fun `damaged files give no chapters instead of hanging`() {
+        val random = java.util.Random(1)
+        repeat(500) {
+            val bytes = chapters.copyOf().also { b -> repeat(4) { b[random.nextInt(b.size)] = random.nextInt(256).toByte() } }
+            MkvChapters.parseChapters(bytes)
+        }
+    }
+
+    @Test
     fun `finds chapters by walking the segment`() {
         val segmentBody = element(0x1549A966, byteArrayOf(1, 2, 3)) + chapters + element(0x1F43B675, ByteArray(10))
         val file = element(0x1A45DFA3, byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 1)) + element(0x18538067, segmentBody)

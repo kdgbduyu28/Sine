@@ -21,6 +21,11 @@ class LyricsTest {
     }
 
     @Test
+    fun `an absurd offset doesn't throw`() {
+        assertEquals(listOf(1_000L), Lyrics.parse("[offset:99999999999999999999999]\n[00:01.00]Hi").map { it.timeMs })
+    }
+
+    @Test
     fun `finds the current line`() {
         val lines = Lyrics.parse(lrc)
         assertEquals(-1, Lyrics.currentIndex(lines, 5_000))

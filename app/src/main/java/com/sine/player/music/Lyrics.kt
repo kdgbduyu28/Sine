@@ -12,7 +12,7 @@ object Lyrics {
         var offset = 0L
         val lines = mutableListOf<LyricLine>()
         text.lineSequence().forEach { raw ->
-            offsetTag.find(raw)?.let { offset = it.groupValues[1].toLong(); return@forEach }
+            offsetTag.find(raw)?.let { offset = (it.groupValues[1].toLongOrNull() ?: 0L).coerceIn(-3_600_000L, 3_600_000L); return@forEach }
             val stamps = mutableListOf<Long>()
             var rest = raw.trim()
             while (true) {

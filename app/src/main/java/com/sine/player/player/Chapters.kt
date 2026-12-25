@@ -36,6 +36,7 @@ object MkvChapters {
     private const val HIDDEN = 0x98L
     private const val DISPLAY = 0x80L
     private const val STRING = 0x85L
+    private const val MAX_CHAPTERS = 4 * 1024 * 1024
 
     private class Element(val id: Long, val headerSize: Int, val size: Long)
 
@@ -47,7 +48,7 @@ object MkvChapters {
     }
 
     private fun varInt(bytes: ByteArray, offset: Int, keepMarker: Boolean): Pair<Long, Int>? {
-        if (offset >= bytes.size) return null
+        if (offset !in bytes.indices) return null
         val first = bytes[offset].toInt() and 0xff
         if (first == 0) return null
         val length = Integer.numberOfLeadingZeros(first) - 23
@@ -71,6 +72,7 @@ object MkvChapters {
         while (p < to) {
             val e = header(bytes, p) ?: break
             val start = p + e.headerSize
+            if (start > to) break
             val end = if (e.size < 0) to else (start + e.size).coerceAtMost(to.toLong()).toInt()
             out += Triple(e.id, start, end)
             p = end
@@ -95,6 +97,9 @@ object MkvChapters {
         }.sortedBy { it.startMs }
     }
 
+    /** How much of [e] to read: capped, because its size is unknown (-1) or absurd in some files. */
+    private fun bodyLength(e: Element): Int = if (e.size < 0) MAX_CHAPTERS else e.size.coerceAtMost(MAX_CHAPTERS.toLong()).toInt()
+
     /** Finds and parses the chapters of a Matroska file; [read] returns up to `length` bytes at `offset`. */
     fun read(read: (offset: Long, length: Int) -> ByteArray): List<Chapter> {
         val head = read(0, 64 * 1024)
@@ -109,7 +114,7 @@ object MkvChapters {
             val e = header(head, p) ?: break
             val start = p + e.headerSize
             when (e.id) {
-                CHAPTERS -> return parseChapters(read(start.toLong(), e.size.toInt().coerceAtMost(4 * 1024 * 1024)))
+                CHAPTERS -> return parseChapters(read(start.toLong(), bodyLength(e)))
                 SEEK_HEAD -> {
                     val end = (start + e.size).coerceAtMost(head.size.toLong()).toInt()
                     children(head, start, end).filter { it.first == SEEK }.forEach { (_, ss, se) ->
@@ -130,7 +135,7 @@ object MkvChapters {
         val at = chaptersAt ?: return emptyList()
         val elementHead = read(at, 16)
         val chapters = header(elementHead, 0)?.takeIf { it.id == CHAPTERS } ?: return emptyList()
-        return parseChapters(read(at + chapters.headerSize, chapters.size.toInt().coerceAtMost(4 * 1024 * 1024)))
+        return parseChapters(read(at + chapters.headerSize, bodyLength(chapters)))
     }
 
     /** Reads chapters from [uri] through Sine's data sources (MKV/MK3D/WebM only). */
