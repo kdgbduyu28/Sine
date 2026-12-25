@@ -83,21 +83,20 @@ class SmbServers(context: Context) {
         prefs.edit { putString("servers", array.toString()) }
     }
 
-    private fun load(): List<SmbServer> = parse(JSONArray(prefs.getString("servers", "[]")))
+    private fun load(): List<SmbServer> =
+        parse(runCatching { JSONArray(prefs.getString("servers", "[]")) }.getOrDefault(JSONArray()))
 
-    private fun parse(array: JSONArray): List<SmbServer> = runCatching {
-        (0 until array.length()).map { i ->
-            val o = array.getJSONObject(i)
-            SmbServer(
-                id = o.getString("id"),
-                name = o.optString("name"),
-                host = o.getString("host"),
-                share = o.getString("share"),
-                username = o.optString("username"),
-                password = o.optString("password"),
-                domain = o.optString("domain"),
-                wakeMac = o.optString("wakeMac"),
-            )
-        }
-    }.getOrDefault(emptyList())
+    private fun parse(array: JSONArray): List<SmbServer> =
+        (0 until array.length()).mapNotNull { i -> runCatching { decode(array.getJSONObject(i)) }.getOrNull() }
+
+    private fun decode(o: JSONObject) = SmbServer(
+        id = o.getString("id"),
+        name = o.optString("name"),
+        host = o.getString("host"),
+        share = o.getString("share"),
+        username = o.optString("username"),
+        password = o.optString("password"),
+        domain = o.optString("domain"),
+        wakeMac = o.optString("wakeMac"),
+    )
 }

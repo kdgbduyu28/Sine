@@ -41,6 +41,7 @@ data class M3uPlaylist(val channels: List<Channel>, val guideUrl: String?)
 
 /** Extended M3U as used by IPTV providers: `#EXTINF:-1 tvg-id=".." tvg-logo=".." group-title="..",Name`. */
 object M3u {
+    private val address = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.+")
     private val attribute = Regex("""([\w-]+)="([^"]*)"""")
 
     fun parse(text: String, sourceId: String): M3uPlaylist {
@@ -51,7 +52,7 @@ object M3u {
         var group: String? = null
         val vlcOptions = mutableMapOf<String, String>()
         val ids = mutableMapOf<String, Int>()
-        text.lineSequence().map { it.trim() }.forEach { line ->
+        text.removePrefix("\uFEFF").lineSequence().map { it.trim() }.forEach { line ->
             when {
                 line.startsWith("#EXTM3U") -> {
                     val attrs = attribute.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
@@ -70,6 +71,8 @@ object M3u {
                     }
                 }
                 line.isEmpty() || line.startsWith("#") -> Unit
+                // An error page or other junk isn't a channel.
+                !address.matches(line) -> Unit
                 else -> {
                     val extinf = info.orEmpty()
                     val attrs = attribute.findAll(extinf).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
@@ -106,10 +109,13 @@ object M3u {
         if (bar < 0) return line to emptyMap()
         val headers = line.substring(bar + 1).split('&').mapNotNull { part ->
             val eq = part.indexOf('=')
-            if (eq <= 0) null else part.substring(0, eq).trim() to java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8").trim()
+            if (eq <= 0) null else part.substring(0, eq).trim() to decode(part.substring(eq + 1)).trim()
         }.filter { it.first.isNotEmpty() && it.second.isNotEmpty() }.toMap()
         return line.substring(0, bar) to headers
     }
+
+    /** A stray % in one channel's header shouldn't cost the whole playlist. */
+    private fun decode(value: String) = runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
 
     /** The display name follows the first comma outside quotes (names may contain commas). */
     fun displayName(extinf: String): String {
@@ -124,19 +130,24 @@ object M3u {
 
 /** XMLTV guide data, streamed so a large multi-day guide doesn't have to fit in memory as text. */
 object Xmltv {
-    data class Guide(val names: Map<String, List<String>>, val programmes: List<Programme>)
+    /** [complete] is false when the file broke off or was malformed part-way; what came before is kept. */
+    data class Guide(val names: Map<String, List<String>>, val programmes: List<Programme>, val complete: Boolean = true)
+
+    private val offset = Regex("""([+-])(\d{2}):?(\d{2})?""")
 
     private val withZone = ThreadLocal.withInitial { SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US) }
     private val utc = ThreadLocal.withInitial { SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") } }
 
-    /** "20261020183000 +0800" (zone optional, UTC assumed; seconds optional). */
+    /** "20261020183000 +0800" (zone optional, UTC assumed; seconds optional; "+08:00", "Z" and no space also occur). */
     fun parseTime(text: String): Long? {
         val trimmed = text.trim()
         val leading = trimmed.takeWhile { it.isDigit() }
         // Need at least a full date; otherwise padding turns junk into year 0.
         if (leading.length < 8) return null
         val digits = leading.padEnd(14, '0').take(14)
-        val zone = trimmed.substringAfter(' ', "").trim()
+        val given = trimmed.substring(leading.length).trim()
+        val zone = offset.matchEntire(given)?.let { it.groupValues[1] + it.groupValues[2] + it.groupValues[3].ifEmpty { "00" } }
+            ?: if (given.equals("Z", ignoreCase = true)) "" else given
         return runCatching {
             if (zone.isNotEmpty()) withZone.get()!!.parse("$digits $zone")!!.time else utc.get()!!.parse(digits)!!.time
         }.getOrNull()
@@ -154,36 +165,53 @@ object Xmltv {
         var title: String? = null
         var subtitle: String? = null
         var description: String? = null
-        while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            when (parser.eventType) {
-                XmlPullParser.START_TAG -> when (parser.name) {
-                    "channel" -> channelId = parser.getAttributeValue(null, "id")
-                    "display-name" -> channelId?.let { id -> names.getOrPut(id) { mutableListOf() } += parser.nextText().trim() }
-                    "programme" -> {
-                        val start = parser.getAttributeValue(null, "start")?.let(::parseTime)
-                        val stop = parser.getAttributeValue(null, "stop")?.let(::parseTime)
-                        val channel = parser.getAttributeValue(null, "channel")
-                        programme = if (start != null && channel != null) Triple(channel, start, stop ?: (start + 30 * 60_000)) else null
-                        title = null
-                        subtitle = null
-                        description = null
-                    }
-                    "title" -> if (programme != null && title == null) title = parser.nextText().trim()
-                    "sub-title" -> if (programme != null && subtitle == null) subtitle = parser.nextText().trim()
-                    "desc" -> if (programme != null && description == null) description = parser.nextText().trim()
-                }
-                XmlPullParser.END_TAG -> when (parser.name) {
-                    "channel" -> channelId = null
-                    "programme" -> {
-                        programme?.let { (channel, start, end) ->
-                            if (end > fromMs && start < toMs) programmes += Programme(channel, start, end, title ?: "No information", subtitle, description)
+        val complete = runCatching {
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                when (parser.eventType) {
+                    XmlPullParser.START_TAG -> when (parser.name) {
+                        "channel" -> channelId = parser.getAttributeValue(null, "id")
+                        "display-name" -> channelId?.let { id -> names.getOrPut(id) { mutableListOf() } += text(parser) }
+                        "programme" -> {
+                            val start = parser.getAttributeValue(null, "start")?.let(::parseTime)
+                            val stop = parser.getAttributeValue(null, "stop")?.let(::parseTime)
+                            val channel = parser.getAttributeValue(null, "channel")
+                            programme = if (start != null && channel != null) Triple(channel, start, stop ?: (start + 30 * 60_000)) else null
+                            title = null
+                            subtitle = null
+                            description = null
                         }
-                        programme = null
+                        "title" -> if (programme != null && title == null) title = text(parser)
+                        "sub-title" -> if (programme != null && subtitle == null) subtitle = text(parser)
+                        "desc" -> if (programme != null && description == null) description = text(parser)
+                    }
+                    XmlPullParser.END_TAG -> when (parser.name) {
+                        "channel" -> channelId = null
+                        "programme" -> {
+                            programme?.let { (channel, start, end) ->
+                                if (end > fromMs && start < toMs) programmes += Programme(channel, start, end, title ?: "No information", subtitle, description)
+                            }
+                            programme = null
+                        }
                     }
                 }
             }
+        }.isSuccess
+        return Guide(names, programmes, complete)
+    }
+
+    /** The current element's text, tolerating markup inside it (nextText() would give up on the whole file). */
+    private fun text(parser: XmlPullParser): String {
+        val text = StringBuilder()
+        var depth = 1
+        while (depth > 0) {
+            when (parser.next()) {
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.TEXT -> text.append(parser.text.orEmpty())
+                XmlPullParser.END_DOCUMENT -> break
+            }
         }
-        return Guide(names, programmes)
+        return text.toString().trim()
     }
 
     fun normalize(name: String) = name.lowercase(Locale.US).replace(Regex("""\b(hd|fhd|uhd|4k|sd)\b"""), "").replace(Regex("""[^\p{L}\p{N}]+"""), "")

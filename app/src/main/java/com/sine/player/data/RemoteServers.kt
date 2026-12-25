@@ -149,25 +149,26 @@ class RemoteServers(context: Context) {
         prefs.edit { putString("servers", array.toString()) }
     }
 
-    private fun load(): List<RemoteServer> = parse(JSONArray(prefs.getString("servers", "[]")))
+    private fun load(): List<RemoteServer> =
+        parse(runCatching { JSONArray(prefs.getString("servers", "[]")) }.getOrDefault(JSONArray()))
 
-    private fun parse(array: JSONArray): List<RemoteServer> = runCatching {
-        (0 until array.length()).mapNotNull { i ->
-            val o = array.getJSONObject(i)
-            val kind = ServerKind.entries.firstOrNull { it.name == o.optString("kind") } ?: return@mapNotNull null
-            RemoteServer(
-                id = o.getString("id"),
-                kind = kind,
-                name = o.optString("name"),
-                address = o.getString("address"),
-                port = o.optInt("port"),
-                path = o.optString("path"),
-                username = o.optString("username"),
-                password = o.optString("password"),
-                token = o.optString("token"),
-                userId = o.optString("userId"),
-                wakeMac = o.optString("wakeMac"),
-            )
-        }
-    }.getOrDefault(emptyList())
+    private fun parse(array: JSONArray): List<RemoteServer> =
+        (0 until array.length()).mapNotNull { i -> runCatching { decode(array.getJSONObject(i)) }.getOrNull() }
+
+    private fun decode(o: JSONObject): RemoteServer? {
+        val kind = ServerKind.entries.firstOrNull { it.name == o.optString("kind") } ?: return null
+        return RemoteServer(
+            id = o.getString("id"),
+            kind = kind,
+            name = o.optString("name"),
+            address = o.getString("address"),
+            port = o.optInt("port"),
+            path = o.optString("path"),
+            username = o.optString("username"),
+            password = o.optString("password"),
+            token = o.optString("token"),
+            userId = o.optString("userId"),
+            wakeMac = o.optString("wakeMac"),
+        )
+    }
 }

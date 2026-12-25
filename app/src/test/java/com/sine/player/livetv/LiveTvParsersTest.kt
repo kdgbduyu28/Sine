@@ -68,6 +68,31 @@ class LiveTvParsersTest {
     }
 
     @Test
+    fun `XMLTV zones count however they're written`() {
+        val manila = 1_792_492_200_000L
+        assertEquals(manila, Xmltv.parseTime("20261020183000+0800"))
+        assertEquals(manila, Xmltv.parseTime("20261020183000 +08:00"))
+        assertEquals(manila, Xmltv.parseTime("202610201830 +08"))
+        assertEquals(manila, Xmltv.parseTime("20261020103000Z"))
+        assertEquals(manila, Xmltv.parseTime("20261020053000 -0500"))
+    }
+
+    @Test
+    fun `an error page isn't a playlist`() {
+        val html = "<!DOCTYPE html>\n<html><body>\n<a href=\"http://example.com/\">Expired</a>\n</body></html>"
+        assertEquals(emptyList<Channel>(), M3u.parse(html, "s").channels)
+    }
+
+    @Test
+    fun `a byte order mark and a bad escape don't lose the playlist`() {
+        val text = "\uFEFF#EXTM3U url-tvg=\"http://g/x.xml\"\n#EXTINF:-1,One\nhttp://a/1|User-Agent=50%&Referer=http%3A%2F%2Fb\n#EXTINF:-1,Two\nudp://@239.0.0.1:1234"
+        val parsed = M3u.parse(text, "s")
+        assertEquals("http://g/x.xml", parsed.guideUrl)
+        assertEquals(listOf("http://a/1", "udp://@239.0.0.1:1234"), parsed.channels.map { it.url })
+        assertEquals(mapOf("User-Agent" to "50%", "Referer" to "http://b"), parsed.channels[0].headers)
+    }
+
+    @Test
     fun `normalizes names for guide matching`() {
         assertEquals(Xmltv.normalize("BBC One"), Xmltv.normalize("BBC One HD"))
     }
