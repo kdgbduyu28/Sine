@@ -29,6 +29,8 @@ import com.sine.player.source.Browsers
 import com.sine.player.source.MediaEntry
 import com.sine.player.source.MediaFiles
 import com.sine.player.ui.theme.SineTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -42,6 +44,10 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
     private var pendingModeId = 0
     private var finishedByPlayback = false
     private var wakeChecked = false
+
+    /** Looking up what to play; a newer request or closing the player cancels it. */
+    private var openJob: Job? = null
+    private var stopped = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,6 +116,7 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
     }
 
     private fun openFromIntent(intent: Intent) {
+        openJob?.cancel()
         // sine://play?uri=…&folder=…&title=… from the launcher's Continue watching row.
         intent.data?.takeIf { it.scheme == "sine" }?.let { link ->
             val target = link.getQueryParameter("uri") ?: return@let
@@ -140,7 +147,7 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
 
         // A sleeping NAS (with a MAC address set): wake it first, then open as usual.
         if (!wakeChecked && Downloads.store.finished(uri) == null && com.sine.player.net.WakeOnLan.targetFor(uri) != null) {
-            lifecycleScope.launch {
+            openJob = lifecycleScope.launch {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.sine.player.net.WakeOnLan.ensureAwake(uri) { runOnUiThread { session.notice = "Waking up the NAS…" } }
                 }
@@ -154,8 +161,9 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
             session.start(listOf(SubtitleCache.attach(Downloads.localize(PlayItem(uri, title, null, externalSubs)))), 0, startPosition)
             return
         }
-        lifecycleScope.launch {
-            val queue = folder?.let { runCatching { buildQueue(it, uri) }.getOrDefault(emptyList()) }.orEmpty().toMutableList()
+        openJob = lifecycleScope.launch {
+            val queue = folder?.let { runCatching { buildQueue(it, uri) }.getOrDefault(emptyList()) }.orEmpty()
+                .filter { profile.allows(it.uri) }.toMutableList()
             var start = queue.indexOfFirst { it.uri == uri }
             if (start < 0) {
                 // Not in its folder (or no folder): server items still need their stream URL looked up.
@@ -167,8 +175,11 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
                 // Plex folder listings leave out subtitle streams; fetch them for the item being opened.
                 runCatching { Browsers.resolve(uri) }.getOrNull()?.let { full -> queue[start] = toPlayItem(full, folder) }
             }
+            // Closed (or asked for something else) while a slow source answered: don't start a player nobody sees.
+            ensureActive()
             // Downloaded copies play from local storage, even when the source is offline.
             session.start(queue.map { SubtitleCache.attach(Downloads.localize(it)) }, start, startPosition)
+            if (stopped) session.pause()
         }
     }
 
@@ -416,6 +427,12 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
         if (state.uri != session.current?.uri) {
             if (lastSyncedUri == state.uri) return
             lastSyncedUri = state.uri
+            val profile = SineApp.instance.profiles.active
+            if (!profile.allows(state.uri)) {
+                session.pause()
+                session.fail("This video isn't in the folders allowed for ${profile.name}.")
+                return
+            }
             session.releasePlayer()
             session.start(listOf(SubtitleCache.attach(Downloads.localize(PlayItem(state.uri, state.title, state.folder)))), 0, state.positionMs)
             return
@@ -472,8 +489,14 @@ class PlayerActivity : ComponentActivity(), PlayerSession.Host {
         finish()
     }
 
+    override fun onStart() {
+        super.onStart()
+        stopped = false
+    }
+
     override fun onStop() {
         super.onStop()
+        stopped = true
         session.saveProgress()
         // Closing the picture-in-picture window stops the activity; a plain PiP keeps playing.
         session.pause()
